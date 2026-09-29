@@ -1,0 +1,359 @@
+/** Parsed property (non-ref, leaf) */
+export interface SchemaProperty {
+  name: string
+  type: string
+  required: boolean
+  description?: string
+  enum?: string[]
+  format?: string
+  nullable?: boolean
+  /** If this property is itself a $ref, store the target name */
+  refTarget?: string
+  /** For inline object types, their nested properties */
+  nestedProperties?: SchemaProperty[]
+}
+
+/** Parsed schema node – one per components/schemas entry */
+export interface ParsedSchema {
+  name: string
+  type: string
+  description?: string
+  properties: SchemaProperty[]
+  /** Names of other schemas this one directly references via $ref */
+  refs: string[]
+  /** Names of schemas and paths that reference this schema */
+  inboundRefs: string[]
+  /** Original raw schema (for inline expansion) */
+  raw: Record<string, unknown>
+}
+
+/** A path parameter */
+export interface PathParam {
+  name: string
+  in: string
+  required: boolean
+  schema: { type: string; refTarget?: string }
+  description?: string
+}
+
+/** Parsed API endpoint */
+export interface ParsedPath {
+  id: string
+  method: string
+  path: string
+  summary?: string
+  description?: string
+  tags?: string[]
+  /** $ref target from requestBody */
+  requestBodyRef?: string
+  /** Response status → schema ref */
+  responseRefs: { status: string; ref?: string; type: string }[]
+  /** All schema names this path references */
+  refs: string[]
+}
+
+/** Top-level result after parsing an OpenAPI doc */
+export interface ParsedOpenApi {
+  title: string
+  version: string
+  schemas: ParsedSchema[]
+  paths: ParsedPath[]
+}
+
+/**
+ * Recursively parse properties from a raw properties object.
+ */
+function parseRawProperties(
+  props: Record<string, unknown>,
+  requiredList: string[],
+): SchemaProperty[] {
+  const result: SchemaProperty[] = []
+  for (const [propName, propRaw] of Object.entries(props)) {
+    const prop = propRaw as Record<string, unknown>
+    const propRef = extractRef(prop)
+    const propType = resolveType(prop)
+
+    // Inline object with its own properties → parse nested
+    let nestedProperties: SchemaProperty[] | undefined
+    if (
+      propType === 'object' &&
+      prop.properties &&
+      typeof prop.properties === 'object' &&
+      !prop.$ref
+    ) {
+      const nestedRequired = Array.isArray(prop.required)
+        ? (prop.required as string[])
+        : []
+      nestedProperties = parseRawProperties(
+        prop.properties as Record<string, unknown>,
+        nestedRequired,
+      )
+    }
+
+    result.push({
+      name: propName,
+      type: propType,
+      required: requiredList.includes(propName),
+      description: typeof prop.description === 'string' ? prop.description : undefined,
+      enum: Array.isArray(prop.enum) ? (prop.enum as string[]) : undefined,
+      format: typeof prop.format === 'string' ? (prop.format as string) : undefined,
+      nullable: prop.nullable === true,
+      refTarget: propRef ?? undefined,
+      nestedProperties: nestedProperties && nestedProperties.length > 0
+        ? nestedProperties
+        : undefined,
+    })
+  }
+  return result
+}
+
+/**
+ * Parse an OpenAPI 3.x JSON object and extract component schemas + paths.
+ */
+export function parseOpenApi(doc: Record<string, unknown>): ParsedOpenApi {
+  const info = (doc.info ?? {}) as Record<string, unknown>
+  const components = (doc.components ?? {}) as Record<string, unknown>
+  const schemas = (components.schemas ?? {}) as Record<string, unknown>
+
+  const parsedSchemas: ParsedSchema[] = []
+
+  for (const [name, raw] of Object.entries(schemas)) {
+    const schema = raw as Record<string, unknown>
+    const refs = extractRefs(schema)
+    const type = resolveType(schema)
+    const description = typeof schema.description === 'string' ? schema.description : undefined
+    const required = Array.isArray(schema.required)
+      ? (schema.required as string[])
+      : []
+
+    let properties: SchemaProperty[] = []
+
+    if (schema.properties && typeof schema.properties === 'object') {
+      properties = parseRawProperties(
+        schema.properties as Record<string, unknown>,
+        required,
+      )
+    } else if (schema.allOf && Array.isArray(schema.allOf)) {
+      for (const item of schema.allOf) {
+        const itemObj = item as Record<string, unknown>
+        if (itemObj.properties && typeof itemObj.properties === 'object') {
+          const allOfProps = parseRawProperties(
+            itemObj.properties as Record<string, unknown>,
+            required,
+          )
+          properties.push(...allOfProps)
+        }
+      }
+    } else if (schema.oneOf && Array.isArray(schema.oneOf)) {
+      for (const item of schema.oneOf) {
+        const itemObj = item as Record<string, unknown>
+        const itemRef = extractRef(itemObj)
+        if (itemRef && !refs.includes(itemRef)) {
+          refs.push(itemRef)
+        }
+      }
+    }
+
+    parsedSchemas.push({
+      name,
+      type,
+      description,
+      properties,
+      refs,
+      inboundRefs: [],
+      raw: schema,
+    })
+  }
+
+  // Parse paths
+  const paths: ParsedPath[] = []
+  const pathsObj = (doc.paths ?? {}) as Record<string, unknown>
+
+  for (const [pathUrl, pathItem] of Object.entries(pathsObj)) {
+    const item = pathItem as Record<string, unknown>
+    for (const method of ['get', 'post', 'put', 'delete', 'patch', 'options', 'head']) {
+      const operation = item[method] as Record<string, unknown> | undefined
+      if (!operation) continue
+
+      const operationId = typeof operation.operationId === 'string'
+        ? operation.operationId
+        : `${method}-${pathUrl.replace(/\//g, '-')}`
+
+      const requestBodyRef = extractRequestBodyRef(operation)
+      const responseRefs = extractResponseRefs(operation)
+      const params = extractParams(operation, item)
+
+      const refs: string[] = []
+      if (requestBodyRef) refs.push(requestBodyRef)
+      for (const r of responseRefs) {
+        if (r.ref) refs.push(r.ref)
+      }
+      // Also collect refs from parameters
+      for (const p of params) {
+        if (p.schema.refTarget) refs.push(p.schema.refTarget)
+      }
+
+      paths.push({
+        id: operationId,
+        method: method.toUpperCase(),
+        path: pathUrl,
+        summary: typeof operation.summary === 'string' ? operation.summary as string : undefined,
+        description: typeof operation.description === 'string' ? operation.description as string : undefined,
+        tags: Array.isArray(operation.tags) ? operation.tags as string[] : undefined,
+        requestBodyRef,
+        responseRefs,
+        refs: [...new Set(refs)],
+      })
+    }
+  }
+
+  // Compute inbound refs: for each schema, which schemas & paths reference it
+  for (const schema of parsedSchemas) {
+    const inbound: string[] = []
+    for (const other of parsedSchemas) {
+      if (other.refs.includes(schema.name)) {
+        inbound.push(other.name)
+      }
+    }
+    for (const path of paths) {
+      if (path.refs.includes(schema.name)) {
+        inbound.push(path.id)
+      }
+    }
+    schema.inboundRefs = inbound
+  }
+
+  return {
+    title: (info.title as string) ?? 'Untitled API',
+    version: (info.version as string) ?? '0.0.0',
+    schemas: parsedSchemas,
+    paths,
+  }
+}
+
+function extractRequestBodyRef(op: Record<string, unknown>): string | undefined {
+  const rb = op.requestBody as Record<string, unknown> | undefined
+  if (!rb?.content) return undefined
+  const content = rb.content as Record<string, unknown>
+  const jsonMedia = content['application/json'] as Record<string, unknown> | undefined
+    ?? Object.values(content)[0] as Record<string, unknown> | undefined
+  if (!jsonMedia?.schema) return undefined
+  const schema = jsonMedia.schema as Record<string, unknown>
+  if (schema.$ref) return shortRefName(String(schema.$ref))
+  return undefined
+}
+
+function extractResponseRefs(op: Record<string, unknown>): { status: string; ref?: string; type: string }[] {
+  const responses = op.responses as Record<string, unknown> | undefined
+  if (!responses) return []
+  const result: { status: string; ref?: string; type: string }[] = []
+  for (const [status, respObj] of Object.entries(responses)) {
+    const resp = respObj as Record<string, unknown>
+    const content = resp.content as Record<string, unknown> | undefined
+    if (!content) {
+      result.push({ status, type: 'void' })
+      continue
+    }
+    const jsonMedia = content['application/json'] as Record<string, unknown> | undefined
+      ?? Object.values(content)[0] as Record<string, unknown> | undefined
+    if (!jsonMedia?.schema) {
+      result.push({ status, type: 'void' })
+      continue
+    }
+    const schema = jsonMedia.schema as Record<string, unknown>
+    if (schema.$ref && typeof schema.$ref === 'string') {
+      result.push({ status, ref: shortRefName(schema.$ref), type: 'ref' })
+    } else if (schema.type === 'array' && schema.items) {
+      const items = schema.items as Record<string, unknown>
+      if (items.$ref && typeof items.$ref === 'string') {
+        result.push({ status, ref: shortRefName(items.$ref), type: 'array' })
+      } else {
+        result.push({ status, type: `array<${items.type ?? 'unknown'}>` })
+      }
+    } else {
+      result.push({ status, type: (schema.type as string) ?? 'object' })
+    }
+  }
+  return result
+}
+
+function extractParams(op: Record<string, unknown>, pathItem: Record<string, unknown>): PathParam[] {
+  const params: PathParam[] = []
+  const opParams = Array.isArray(op.parameters) ? op.parameters as Record<string, unknown>[] : []
+  const pathParams = Array.isArray(pathItem.parameters) ? pathItem.parameters as Record<string, unknown>[] : []
+  const allParams = [...pathParams, ...opParams]
+
+  for (const p of allParams) {
+    const pschema = p.schema as Record<string, unknown> | undefined
+    params.push({
+      name: String(p.name ?? ''),
+      in: String(p.in ?? 'query'),
+      required: p.required === true,
+      schema: {
+        type: pschema?.type as string ?? 'string',
+        refTarget: pschema?.$ref ? shortRefName(String(pschema.$ref)) : undefined,
+      },
+      description: typeof p.description === 'string' ? p.description as string : undefined,
+    })
+  }
+  return params
+}
+
+/** Resolve the "type" of a schema for display */
+function resolveType(schema: Record<string, unknown>): string {
+  if (schema.$ref) return '$ref'
+  if (schema.allOf) return 'allOf'
+  if (schema.oneOf) return 'oneOf'
+  if (schema.anyOf) return 'anyOf'
+  if (schema.enum) return 'enum'
+  if (schema.type === 'array' && schema.items) {
+    const items = schema.items as Record<string, unknown>
+    const ref = items.$ref ? shortRefName(String(items.$ref)) : items.type
+    return `array<${ref ?? 'unknown'}>`
+  }
+  return (schema.type as string) ?? 'object'
+}
+
+/** Extract a single $ref from a schema object, return the short name */
+function extractRef(schema: Record<string, unknown>): string | null {
+  if (schema.$ref && typeof schema.$ref === 'string') {
+    return shortRefName(schema.$ref)
+  }
+  return null
+}
+
+/** Collect all $ref targets from a schema (recursively for allOf/oneOf/items) */
+function extractRefs(schema: Record<string, unknown>): string[] {
+  const refs = new Set<string>()
+  function walk(obj: Record<string, unknown>) {
+    if (obj.$ref && typeof obj.$ref === 'string') {
+      refs.add(shortRefName(obj.$ref))
+    }
+    if (obj.items && typeof obj.items === 'object') {
+      walk(obj.items as Record<string, unknown>)
+    }
+    for (const arrKey of ['allOf', 'oneOf', 'anyOf']) {
+      if (Array.isArray(obj[arrKey])) {
+        for (const item of obj[arrKey] as Record<string, unknown>[]) {
+          walk(item)
+        }
+      }
+    }
+    if (obj.properties && typeof obj.properties === 'object') {
+      for (const v of Object.values(obj.properties as Record<string, unknown>)) {
+        walk(v as Record<string, unknown>)
+      }
+    }
+    if (obj.additionalProperties && typeof obj.additionalProperties === 'object') {
+      walk(obj.additionalProperties as Record<string, unknown>)
+    }
+  }
+  walk(schema)
+  return [...refs]
+}
+
+/** Extract the last segment of a $ref path: "#/components/schemas/Pet" → "Pet" */
+export function shortRefName(ref: string): string {
+  const parts = ref.split('/')
+  return parts[parts.length - 1] ?? ref
+}
