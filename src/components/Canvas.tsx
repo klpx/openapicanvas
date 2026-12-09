@@ -33,6 +33,9 @@ interface CanvasProps {
   onToggleHidden: (id: string) => void
   editable?: boolean
   editDoc?: EditDocFn
+  canRevealSource?: boolean
+  onRevealInSource?: (schemaName: string) => void
+  onRevealOperationInSource?: (pathUrl: string, method: string) => void
 }
 
 export default function Canvas({
@@ -41,6 +44,9 @@ export default function Canvas({
   onToggleHidden,
   editable = false,
   editDoc = noopEditDoc,
+  canRevealSource = false,
+  onRevealInSource,
+  onRevealOperationInSource,
 }: CanvasProps) {
   const reactFlowInstance = useReactFlow()
   const nodesRef = useRef<Node[]>([])
@@ -51,8 +57,18 @@ export default function Canvas({
       enabled: editable,
       editDoc,
       schemaNames: spec ? spec.schemas.map((schema) => schema.name) : [],
+      canRevealSource,
+      revealInSource: onRevealInSource ?? (() => {}),
+      revealOperationInSource: onRevealOperationInSource ?? (() => {}),
     }),
-    [editable, editDoc, spec],
+    [
+      editable,
+      editDoc,
+      spec,
+      canRevealSource,
+      onRevealInSource,
+      onRevealOperationInSource,
+    ],
   )
 
   const initialLayout = useMemo(() => {

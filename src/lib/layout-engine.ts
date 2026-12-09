@@ -16,7 +16,7 @@ const SCHEMA_WIDTH = 320
 const SCHEMA_WIDTH_EDIT = 400
 const SCHEMA_HEADER_HEIGHT = 60
 const SCHEMA_PROP_HEIGHT = 28
-const SCHEMA_PROP_HEIGHT_EDIT = 60
+const SCHEMA_PROP_HEIGHT_EDIT = 82
 const SCHEMA_FOOTER_HEIGHT = 36
 const SCHEMA_DESC_HEIGHT = 24
 const SCHEMA_DESC_HEIGHT_EDIT = 56
@@ -25,8 +25,47 @@ const PATH_WIDTH_EDIT = 380
 const PATH_HEIGHT = 110
 const PATH_RESP_ITEM = 24
 const PATH_RESP_ITEM_EDIT = 30
+const PATH_FOOTER_HEIGHT = 26
 const PATH_CHAR_WIDTH = 6.6
 const PATH_LINE_HEIGHT = 15
+const CHIP_CHAR_WIDTH = 7
+const CHIP_LINE_HEIGHT = 20
+const DESCRIPTION_LINE_HEIGHT = 15
+const EXAMPLE_LINE_HEIGHT = 13
+const EXAMPLE_MAX_LINES = 12
+
+function exampleHeight(json: string | undefined): number {
+  if (!json) return 0
+  return 34 + Math.min(json.split('\n').length, EXAMPLE_MAX_LINES) * EXAMPLE_LINE_HEIGHT
+}
+
+function propertyExampleHeight(json: string | undefined): number {
+  if (!json) return 0
+  return 20 + Math.min(json.split('\n').length, EXAMPLE_MAX_LINES) * EXAMPLE_LINE_HEIGHT
+}
+
+function chipLines(values: string[], width: number): number {
+  const perLine = Math.max(8, Math.floor((width - 40) / CHIP_CHAR_WIDTH))
+  let lines = 1
+  let used = 0
+  for (const value of values) {
+    const chips = Math.min(value.length + 3, perLine)
+    if (used > 0 && used + chips > perLine) {
+      lines++
+      used = chips
+    } else {
+      used += chips
+    }
+  }
+  return lines
+}
+
+function descriptionLines(text: string, width: number): number {
+  const perLine = Math.max(16, Math.floor((width - 40) / 6))
+  return text
+    .split('\n')
+    .reduce((sum, line) => sum + Math.max(1, Math.ceil(line.length / perLine)), 0)
+}
 
 function estimatePathLines(pathUrl: string, width: number): number {
   // Header: horizontal padding, method badge, hide button and gaps.
@@ -38,16 +77,43 @@ function estimatePathLines(pathUrl: string, width: number): number {
 function estimateSchemaHeight(schema: ParsedSchema, editable: boolean): number {
   if (editable) {
     let h = 70 + SCHEMA_DESC_HEIGHT_EDIT + 26 + 30
-    h += schema.properties.length * SCHEMA_PROP_HEIGHT_EDIT
+    if (schema.enum && schema.enum.length > 0) {
+      h += chipLines(schema.enum, SCHEMA_WIDTH_EDIT) * CHIP_LINE_HEIGHT + 8
+    }
+    h += exampleHeight(schema.exampleJson)
+    for (const prop of schema.properties) {
+      h += SCHEMA_PROP_HEIGHT_EDIT + propertyExampleHeight(prop.exampleJson)
+    }
     if (schema.refs.length > 0 && schema.properties.length === 0) h += 50
     return h
   }
 
   let h = SCHEMA_HEADER_HEIGHT + SCHEMA_FOOTER_HEIGHT
-  if (schema.description) h += SCHEMA_DESC_HEIGHT
+  if (schema.enum && schema.enum.length > 0) {
+    h += chipLines(schema.enum, SCHEMA_WIDTH) * CHIP_LINE_HEIGHT + 8
+  }
+  h += exampleHeight(schema.exampleJson)
+  if (schema.description) {
+    h += Math.max(
+      SCHEMA_DESC_HEIGHT,
+      descriptionLines(schema.description, SCHEMA_WIDTH) *
+        DESCRIPTION_LINE_HEIGHT,
+    )
+  }
   if (schema.properties.length > 0) {
-    // Title row + properties
-    h += 24 + schema.properties.length * SCHEMA_PROP_HEIGHT
+    h += 24
+    for (const prop of schema.properties) {
+      h += SCHEMA_PROP_HEIGHT
+      if (prop.enum && prop.enum.length > 0) {
+        h += chipLines(prop.enum, SCHEMA_WIDTH) * CHIP_LINE_HEIGHT
+        if (prop.description) {
+          h +=
+            descriptionLines(prop.description, SCHEMA_WIDTH) *
+            DESCRIPTION_LINE_HEIGHT
+        }
+      }
+      h += propertyExampleHeight(prop.exampleJson)
+    }
   } else if (schema.refs.length > 0) {
     h += 40 + 24 * Math.ceil(schema.refs.length / 2)
   }
@@ -59,12 +125,14 @@ function estimatePathHeight(path: ParsedPath, editable: boolean): number {
     let h = 78 + 34 + 34 + 32 // header, summary, body, tags
     h += 28 + path.params.length * 26 + 26 // parameters section + add button
     h += 28 + path.responseRefs.length * PATH_RESP_ITEM_EDIT + 26 // responses
+    h += PATH_FOOTER_HEIGHT
     return Math.max(h, 150)
   }
   const wrappedLines = estimatePathLines(path.path, PATH_WIDTH)
   return (
     Math.max(PATH_HEIGHT, 80 + path.responseRefs.length * PATH_RESP_ITEM) +
-    (wrappedLines - 1) * PATH_LINE_HEIGHT
+    (wrappedLines - 1) * PATH_LINE_HEIGHT +
+    PATH_FOOTER_HEIGHT
   )
 }
 
@@ -189,24 +257,27 @@ export function buildLayout(
     if (hiddenNodes.has(schema.name)) continue
 
     // Build set of refs covered by property handles
-    const propRefs = new Set(
-      schema.properties.filter((p) => p.refTarget).map((p) => p.refTarget!)
-    )
+    const propRefs = new Set<string>()
+    for (const prop of schema.properties) {
+      if (prop.refTarget) propRefs.add(prop.refTarget)
+      if (prop.arrayItemRef) propRefs.add(prop.arrayItemRef)
+    }
 
     // Per-property edges with specific handle
     for (const prop of schema.properties) {
-      if (!prop.refTarget) continue
-      if (hiddenNodes.has(prop.refTarget)) continue
-      if (!schemaMap.has(prop.refTarget)) continue
+      const target = prop.refTarget ?? prop.arrayItemRef
+      if (!target) continue
+      if (hiddenNodes.has(target)) continue
+      if (!schemaMap.has(target)) continue
 
-      const edgeId = `${schema.name}-${prop.name}->${prop.refTarget}`
+      const edgeId = `${schema.name}-${prop.name}->${target}`
       if (propEdgeSet.has(edgeId)) continue
       propEdgeSet.add(edgeId)
 
       edges.push({
         id: edgeId,
         source: schema.name,
-        target: prop.refTarget,
+        target,
         sourceHandle: `source-${prop.name}`,
         targetHandle: 'target',
         type: 'smoothstep',

@@ -1,4 +1,4 @@
-import { memo, useState } from 'react'
+import { Fragment, memo, useState } from 'react'
 import { Handle, Position, type NodeProps } from '@xyflow/react'
 import {
   Check,
@@ -116,7 +116,8 @@ function EditablePropertyRow({
           }
           className="flex-1"
           placeholder="description"
-          title="Description"
+          title="Description (Ctrl/⌘+Enter to apply)"
+          multiline
         />
         <CommitInput
           value={prop.format ?? ''}
@@ -144,20 +145,47 @@ function EditablePropertyRow({
           placeholder="enum"
           title="Enum values, comma separated"
         />
+        {prop.constValue !== undefined && (
+          <span
+            className="max-w-[100px] shrink-0 truncate rounded bg-pink-500/10 px-1 font-mono text-[10px] text-pink-600 dark:text-pink-400"
+            title={`const: ${prop.constValue}`}
+          >
+            const {prop.constValue}
+          </span>
+        )}
+        {prop.arrayItemRef && (
+          <span
+            className="max-w-[110px] shrink-0 truncate rounded bg-purple-500/10 px-1 font-mono text-[10px] text-purple-600 dark:text-purple-400"
+            title={`array items: ${prop.arrayItemRef}`}
+          >
+            items: {prop.arrayItemRef}
+          </span>
+        )}
       </div>
+      {prop.exampleJson && (
+        <div className="mt-1 pl-6">
+          <pre className="max-h-48 overflow-auto rounded bg-muted/50 p-2 font-mono text-[10px] leading-relaxed text-foreground">
+            {prop.exampleJson}
+          </pre>
+        </div>
+      )}
     </div>
   )
 }
 
 function SchemaNode({ data, selected }: NodeProps) {
   const { schema } = data as unknown as SchemaNodeData
-  const { enabled: editing, editDoc } = useSpecEditing()
+  const { enabled: editing, editDoc, canRevealSource, revealInSource } = useSpecEditing()
   const [collapsed, setCollapsed] = useState(false)
   const [showRaw, setShowRaw] = useState(false)
   const [expandedInlines, setExpandedInlines] = useState<Set<string>>(new Set())
 
   const typeColor = typeBadgeColor(schema.type)
-  const propRefs = new Set(schema.properties.filter((p) => p.refTarget).map((p) => p.refTarget!))
+  const propRefs = new Set<string>()
+  for (const prop of schema.properties) {
+    if (prop.refTarget) propRefs.add(prop.refTarget)
+    if (prop.arrayItemRef) propRefs.add(prop.arrayItemRef)
+  }
   const otherRefs = schema.refs.filter((r) => !propRefs.has(r))
 
   function focusRef(ref: string) {
@@ -270,6 +298,21 @@ function SchemaNode({ data, selected }: NodeProps) {
         </div>
       </div>
 
+      {/* Schema-level enum values */}
+      {schema.enum && schema.enum.length > 0 && (
+        <div className="flex flex-wrap gap-1 px-3 pt-2">
+          {schema.enum.map((value) => (
+            <Badge
+              key={value}
+              variant="secondary"
+              className="px-1.5 py-0 font-mono text-[10px]"
+            >
+              {value}
+            </Badge>
+          ))}
+        </div>
+      )}
+
       {/* Description */}
       {editing ? (
         <div className="px-3 pt-2">
@@ -285,10 +328,22 @@ function SchemaNode({ data, selected }: NodeProps) {
         </div>
       ) : (
         schema.description && (
-          <div className="px-3 pt-2 text-[11px] text-muted-foreground leading-relaxed">
+          <div className="whitespace-pre-line px-3 pt-2 text-[11px] text-muted-foreground leading-relaxed">
             {schema.description}
           </div>
         )
+      )}
+
+      {/* Example (object/array) */}
+      {schema.exampleJson && (
+        <div className="px-3 pt-2">
+          <span className="text-[9px] font-medium uppercase tracking-wide text-muted-foreground">
+            Example
+          </span>
+          <pre className="mt-1 max-h-48 overflow-auto rounded bg-muted/60 p-2 font-mono text-[10px] leading-relaxed text-foreground">
+            {schema.exampleJson}
+          </pre>
+        </div>
       )}
 
       {/* Properties */}
@@ -321,7 +376,7 @@ function SchemaNode({ data, selected }: NodeProps) {
                         <div
                           className={cn(
                             'relative flex items-center gap-2 px-2 py-1 rounded transition-colors group text-[11px]',
-                            prop.refTarget
+                            prop.refTarget || prop.arrayItemRef
                               ? 'hover:bg-purple-500/10 cursor-pointer'
                               : hasNested
                                 ? 'hover:bg-muted/50 cursor-pointer'
@@ -329,14 +384,17 @@ function SchemaNode({ data, selected }: NodeProps) {
                           )}
                           onClick={() => {
                             if (prop.refTarget) focusRef(prop.refTarget)
+                            else if (prop.arrayItemRef) focusRef(prop.arrayItemRef)
                             else if (hasNested) toggleInline(prop.name)
                           }}
                           title={
                             prop.refTarget
                               ? `Go to ${prop.refTarget}`
-                              : hasNested
-                                ? `${isInlineExpanded ? 'Collapse' : 'Expand'} nested object`
-                                : undefined
+                              : prop.arrayItemRef
+                                ? `Go to ${prop.arrayItemRef}`
+                                : hasNested
+                                  ? `${isInlineExpanded ? 'Collapse' : 'Expand'} nested object`
+                                  : undefined
                           }
                         >
                           {/* Expand toggle for inline objects */}
@@ -366,6 +424,23 @@ function SchemaNode({ data, selected }: NodeProps) {
                             >
                               {prop.refTarget}
                             </Badge>
+                          ) : prop.arrayItemRef ? (
+                            <span className="inline-flex min-w-0 items-center gap-0.5 font-mono text-blue-600 dark:text-blue-400">
+                              array&lt;
+                              <Badge
+                                variant="outline"
+                                className="cursor-pointer border-purple-300 bg-purple-500/10 px-1 py-0 text-[9px] text-purple-600 hover:bg-purple-500/20 dark:border-purple-700 dark:text-purple-400"
+                                onClick={(event) => {
+                                  event.stopPropagation()
+                                  if (prop.arrayItemRef) focusRef(prop.arrayItemRef)
+                                }}
+                              >
+                                {prop.arrayItemRef}
+                              </Badge>
+                              &gt;
+                              {prop.format ? ` <${prop.format}>` : ''}
+                              {prop.nullable ? ' | null' : ''}
+                            </span>
                           ) : (
                             <span className="text-blue-600 dark:text-blue-400 font-mono">
                               {prop.type}
@@ -375,14 +450,22 @@ function SchemaNode({ data, selected }: NodeProps) {
                               {hasNested ? ` {${prop.nestedProperties!.length}}` : ''}
                             </span>
                           )}
-                          {prop.description && (
+                          {prop.constValue !== undefined && (
+                            <span
+                              className="min-w-0 max-w-[120px] truncate rounded bg-pink-500/10 px-1 font-mono text-[10px] text-pink-600 dark:text-pink-400"
+                              title={`const: ${prop.constValue}`}
+                            >
+                              const {prop.constValue}
+                            </span>
+                          )}
+                          {prop.description && !prop.enum?.length && (
                             <span className="text-muted-foreground/60 truncate hidden group-hover:inline ml-auto italic max-w-[120px]">
                               {prop.description}
                             </span>
                           )}
 
                           {/* Source handle — right side of each $ref property */}
-                          {prop.refTarget && (
+                          {(prop.refTarget || prop.arrayItemRef) && (
                             <Handle
                               type="source"
                               position={Position.Right}
@@ -393,22 +476,59 @@ function SchemaNode({ data, selected }: NodeProps) {
                           )}
                         </div>
 
+                        {/* Enum values, then a full multiline description */}
+                        {prop.enum && prop.enum.length > 0 && (
+                          <div className="mt-0.5 px-2 pb-0.5 pl-8">
+                            <div className="flex flex-wrap gap-1">
+                              {prop.enum.map((value) => (
+                                <Badge
+                                  key={value}
+                                  variant="secondary"
+                                  className="px-1.5 py-0 font-mono text-[9px]"
+                                >
+                                  {value}
+                                </Badge>
+                              ))}
+                            </div>
+                            {prop.description && (
+                              <p className="mt-1 whitespace-pre-line text-[10px] italic leading-relaxed text-muted-foreground/80">
+                                {prop.description}
+                              </p>
+                            )}
+                          </div>
+                        )}
+
+                        {prop.exampleJson && (
+                          <div className="mt-0.5 px-2 pb-1 pl-8">
+                            <pre className="max-h-48 overflow-auto rounded bg-muted/50 p-2 font-mono text-[10px] leading-relaxed text-foreground">
+                              {prop.exampleJson}
+                            </pre>
+                          </div>
+                        )}
+
                         {/* Nested inline properties */}
                         {hasNested && isInlineExpanded && (
                           <div className="ml-4 pl-3 border-l-2 border-border/60 space-y-0.5 mt-0.5">
                             {prop.nestedProperties!.map((np) => (
+                              <Fragment key={np.name}>
                               <div
-                                key={np.name}
                                 className={cn(
                                   'relative flex items-center gap-2 px-2 py-1 rounded transition-colors group text-[11px]',
-                                  np.refTarget
+                                  np.refTarget || np.arrayItemRef
                                     ? 'hover:bg-purple-500/10 cursor-pointer'
                                     : 'hover:bg-muted/50',
                                 )}
                                 onClick={() => {
                                   if (np.refTarget) focusRef(np.refTarget)
+                                  else if (np.arrayItemRef) focusRef(np.arrayItemRef)
                                 }}
-                                title={np.refTarget ? `Go to ${np.refTarget}` : undefined}
+                                title={
+                                  np.refTarget
+                                    ? `Go to ${np.refTarget}`
+                                    : np.arrayItemRef
+                                      ? `Go to ${np.arrayItemRef}`
+                                      : undefined
+                                }
                               >
                                 <span
                                   className={cn(
@@ -427,6 +547,23 @@ function SchemaNode({ data, selected }: NodeProps) {
                                   >
                                     {np.refTarget}
                                   </Badge>
+                                ) : np.arrayItemRef ? (
+                                  <span className="inline-flex min-w-0 items-center gap-0.5 font-mono text-blue-600 dark:text-blue-400">
+                                    array&lt;
+                                    <Badge
+                                      variant="outline"
+                                      className="cursor-pointer border-purple-300 bg-purple-500/10 px-1 py-0 text-[9px] text-purple-600 hover:bg-purple-500/20 dark:border-purple-700 dark:text-purple-400"
+                                      onClick={(event) => {
+                                        event.stopPropagation()
+                                        if (np.arrayItemRef) focusRef(np.arrayItemRef)
+                                      }}
+                                    >
+                                      {np.arrayItemRef}
+                                    </Badge>
+                                    &gt;
+                                    {np.format ? ` <${np.format}>` : ''}
+                                    {np.nullable ? ' | null' : ''}
+                                  </span>
                                 ) : (
                                   <span className="text-blue-600 dark:text-blue-400 font-mono">
                                     {np.type}
@@ -435,12 +572,20 @@ function SchemaNode({ data, selected }: NodeProps) {
                                     {np.nullable ? ' | null' : ''}
                                   </span>
                                 )}
-                                {np.description && (
+                                {np.constValue !== undefined && (
+                                  <span
+                                    className="min-w-0 max-w-[120px] truncate rounded bg-pink-500/10 px-1 font-mono text-[10px] text-pink-600 dark:text-pink-400"
+                                    title={`const: ${np.constValue}`}
+                                  >
+                                    const {np.constValue}
+                                  </span>
+                                )}
+                                {np.description && !np.enum?.length && (
                                   <span className="text-muted-foreground/60 truncate hidden group-hover:inline ml-auto italic max-w-[120px]">
                                     {np.description}
                                   </span>
                                 )}
-                                {np.refTarget && (
+                                {(np.refTarget || np.arrayItemRef) && (
                                   <Handle
                                     type="source"
                                     position={Position.Right}
@@ -450,6 +595,34 @@ function SchemaNode({ data, selected }: NodeProps) {
                                   />
                                 )}
                               </div>
+                              {np.enum && np.enum.length > 0 && (
+                                <div className="mt-0.5 px-2 pb-0.5 pl-8">
+                                  <div className="flex flex-wrap gap-1">
+                                    {np.enum.map((value) => (
+                                      <Badge
+                                        key={value}
+                                        variant="secondary"
+                                        className="px-1.5 py-0 font-mono text-[9px]"
+                                      >
+                                        {value}
+                                      </Badge>
+                                    ))}
+                                  </div>
+                                  {np.description && (
+                                    <p className="mt-1 whitespace-pre-line text-[10px] italic leading-relaxed text-muted-foreground/80">
+                                      {np.description}
+                                    </p>
+                                  )}
+                                </div>
+                              )}
+                              {np.exampleJson && (
+                                <div className="mt-0.5 px-2 pb-1 pl-8">
+                                  <pre className="max-h-48 overflow-auto rounded bg-muted/50 p-2 font-mono text-[10px] leading-relaxed text-foreground">
+                                    {np.exampleJson}
+                                  </pre>
+                                </div>
+                              )}
+                              </Fragment>
                             ))}
                           </div>
                         )}
@@ -518,15 +691,30 @@ function SchemaNode({ data, selected }: NodeProps) {
         </div>
       )}
 
-      {/* Raw toggle */}
+      {/* Raw toggle / jump to source */}
       <div className="border-t border-border px-3 py-1.5">
         <button
           className="text-[10px] text-muted-foreground hover:text-foreground transition-colors"
-          onClick={() => setShowRaw(!showRaw)}
+          title={
+            canRevealSource
+              ? 'Open the source editor at this definition'
+              : undefined
+          }
+          onClick={() => {
+            if (canRevealSource) {
+              revealInSource(schema.name)
+            } else {
+              setShowRaw(!showRaw)
+            }
+          }}
         >
-          {showRaw ? 'Hide raw' : 'Show raw'}
+          {canRevealSource
+            ? 'Go to definition'
+            : showRaw
+              ? 'Hide raw'
+              : 'Show raw'}
         </button>
-        {showRaw && (
+        {!canRevealSource && showRaw && (
           <pre className="mt-1 text-[10px] bg-muted p-2 rounded max-h-32 overflow-auto font-mono whitespace-pre-wrap break-all">
             {JSON.stringify(schema.raw, null, 2)}
           </pre>

@@ -128,3 +128,13 @@
     @apply font-sans;
     }
 }
+/* CodeMirror editor: fill the panel and scroll internally */
+.cm-theme {
+  height: 100%;
+}
+.cm-editor {
+  height: 100%;
+}
+.cm-scroller {
+  overflow: auto;
+}

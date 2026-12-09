@@ -1,4 +1,11 @@
-import { useState, useCallback, useEffect, useMemo, useRef } from 'react'
+import {
+  useState,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  type PointerEvent as ReactPointerEvent,
+} from 'react'
 import { ReactFlowProvider } from '@xyflow/react'
 import { Plus, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -15,6 +22,7 @@ import {
   serializeDoc,
   type SpecFormat,
 } from '@/lib/spec-text'
+import { findDefinitionRange, findOperationRange } from '@/lib/source-locate'
 
 type SpecSource = 'mounted' | 'url' | 'file'
 
@@ -96,6 +104,11 @@ function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : 'Unknown error'
 }
 
+function clampEditorWidth(value: number): number {
+  const max = Math.max(320, Math.min(900, window.innerWidth - 420))
+  return Math.min(Math.max(value, 320), max)
+}
+
 export default function App() {
   const [spec, setSpec] = useState<ParsedOpenApi | null>(null)
   const [specMeta, setSpecMeta] = useState<SpecMeta | null>(null)
@@ -115,8 +128,31 @@ export default function App() {
   const [saveNotice, setSaveNotice] = useState<string | null>(null)
   const [diskChanged, setDiskChanged] = useState(false)
   const [doc, setDoc] = useState<Record<string, unknown> | null>(null)
+  const [sourceReveal, setSourceReveal] = useState<{
+    start: number
+    end: number
+    nonce: number
+  } | null>(null)
+  const [editorWidth, setEditorWidth] = useState(() => {
+    try {
+      const saved = Number(localStorage.getItem('openapicanvas.editorWidth'))
+      if (Number.isFinite(saved) && saved > 0) return clampEditorWidth(saved)
+    } catch {
+      // ignore unavailable storage
+    }
+    return 520
+  })
 
   const initialLoadDone = useRef(false)
+  const revealNonce = useRef(0)
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('openapicanvas.editorWidth', String(editorWidth))
+    } catch {
+      // ignore unavailable storage
+    }
+  }, [editorWidth])
   const editorTextRef = useRef('')
   const savedTextRef = useRef('')
   const mtimeRef = useRef<number | null>(null)
@@ -194,6 +230,7 @@ export default function App() {
         setSaveError(null)
         setSaveNotice(options?.notice ?? null)
         setError(null)
+        setSourceReveal(null)
 
         if (options?.preserveView) {
           setHiddenNodes((prev) => {
@@ -593,7 +630,72 @@ export default function App() {
 
   const closeEditor = useCallback(() => {
     setEditorOpen(false)
+    setSourceReveal(null)
   }, [])
+
+  const revealSchemaInSource = useCallback(
+    (schemaName: string) => {
+      if (!mounted || !specMeta) return
+      const range = findDefinitionRange(
+        editorTextRef.current,
+        specMeta.format,
+        schemaName,
+      )
+      revealNonce.current += 1
+      setEditorOpen(true)
+      setSourceReveal({
+        start: range?.start ?? 0,
+        end: range?.end ?? 0,
+        nonce: revealNonce.current,
+      })
+    },
+    [mounted, specMeta],
+  )
+
+  const revealOperationInSource = useCallback(
+    (pathUrl: string, method: string) => {
+      if (!mounted || !specMeta) return
+      const range = findOperationRange(
+        editorTextRef.current,
+        specMeta.format,
+        pathUrl,
+        method,
+      )
+      revealNonce.current += 1
+      setEditorOpen(true)
+      setSourceReveal({
+        start: range?.start ?? 0,
+        end: range?.end ?? 0,
+        nonce: revealNonce.current,
+      })
+    },
+    [mounted, specMeta],
+  )
+
+  const startEditorResize = useCallback(
+    (event: ReactPointerEvent<HTMLDivElement>) => {
+      event.preventDefault()
+      const startX = event.clientX
+      const startWidth = editorWidth
+      const previousUserSelect = document.body.style.userSelect
+      document.body.style.userSelect = 'none'
+
+      const onMove = (moveEvent: PointerEvent) => {
+        setEditorWidth(clampEditorWidth(startWidth + (startX - moveEvent.clientX)))
+      }
+      const onUp = () => {
+        document.body.style.userSelect = previousUserSelect
+        window.removeEventListener('pointermove', onMove)
+        window.removeEventListener('pointerup', onUp)
+        window.removeEventListener('pointercancel', onUp)
+      }
+
+      window.addEventListener('pointermove', onMove)
+      window.addEventListener('pointerup', onUp)
+      window.addEventListener('pointercancel', onUp)
+    },
+    [editorWidth],
+  )
 
   const toggleEditor = useCallback(() => {
     if (!mounted) return
@@ -699,6 +801,9 @@ export default function App() {
               onToggleHidden={handleToggleHidden}
               editable={canvasEditMode && mounted}
               editDoc={applyCanvasEdit}
+              canRevealSource={mounted}
+              onRevealInSource={revealSchemaInSource}
+              onRevealOperationInSource={revealOperationInSource}
             />
             {mounted && canvasEditMode && (
               <div className="nodrag nopan absolute left-3 top-3 z-10 flex items-center gap-2 rounded-lg border border-border bg-card/95 px-2 py-1.5 shadow-md backdrop-blur">
@@ -765,23 +870,36 @@ export default function App() {
             )}
           </div>
           {editorOpen && mounted && specMeta && (
-            <SpecEditor
-              value={editorText}
-              format={specMeta.format}
-              filePath={specMeta.path}
-              dirty={dirty}
-              saving={saving}
-              validationError={editorValidation}
-              saveError={saveError}
-              saveNotice={saveNotice}
-              diskChanged={diskChanged}
-              onChange={handleEditorTextChange}
-              onSave={() => void saveSpec()}
-              onOverwrite={() => void saveSpec({ force: true })}
-              onReload={() => void reloadFromDisk()}
-              onFormat={formatEditor}
-              onClose={closeEditor}
-            />
+            <>
+              <div
+                role="separator"
+                aria-orientation="vertical"
+                aria-label="Resize editor"
+                className="w-1.5 shrink-0 cursor-col-resize touch-none bg-border/60 transition-colors hover:bg-primary/40"
+                title="Drag to resize; double-click to reset"
+                onPointerDown={startEditorResize}
+                onDoubleClick={() => setEditorWidth(520)}
+              />
+              <SpecEditor
+                width={editorWidth}
+                value={editorText}
+                format={specMeta.format}
+                filePath={specMeta.path}
+                dirty={dirty}
+                saving={saving}
+                validationError={editorValidation}
+                saveError={saveError}
+                saveNotice={saveNotice}
+                diskChanged={diskChanged}
+                reveal={sourceReveal}
+                onChange={handleEditorTextChange}
+                onSave={() => void saveSpec()}
+                onOverwrite={() => void saveSpec({ force: true })}
+                onReload={() => void reloadFromDisk()}
+                onFormat={formatEditor}
+                onClose={closeEditor}
+              />
+            </>
           )}
         </div>
       </ReactFlowProvider>

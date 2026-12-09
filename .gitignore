@@ -25,3 +25,6 @@ server/package-lock.json
 *.njsproj
 *.sln
 *.sw?
+
+# Local pnpm store (created by container runs)
+.pnpm-store

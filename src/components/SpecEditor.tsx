@@ -1,4 +1,8 @@
-import { useRef, type KeyboardEvent } from 'react'
+import { useEffect, useMemo, useRef } from 'react'
+import CodeMirror, { type ReactCodeMirrorRef } from '@uiw/react-codemirror'
+import { EditorView } from '@codemirror/view'
+import { json } from '@codemirror/lang-json'
+import { yaml } from '@codemirror/lang-yaml'
 import {
   AlertTriangle,
   AlignLeft,
@@ -15,6 +19,7 @@ import { cn } from '@/lib/utils'
 import type { SpecFormat } from '@/lib/spec-text'
 
 export interface SpecEditorProps {
+  width: number
   value: string
   format: SpecFormat
   filePath: string | null
@@ -24,6 +29,8 @@ export interface SpecEditorProps {
   saveError: string | null
   saveNotice: string | null
   diskChanged: boolean
+  /** Scroll to and select a range (used by "Show raw"). */
+  reveal?: { start: number; end: number; nonce: number } | null
   onChange: (value: string) => void
   onSave: () => void
   onOverwrite: () => void
@@ -33,6 +40,7 @@ export interface SpecEditorProps {
 }
 
 export default function SpecEditor({
+  width,
   value,
   format,
   filePath,
@@ -42,6 +50,7 @@ export default function SpecEditor({
   saveError,
   saveNotice,
   diskChanged,
+  reveal,
   onChange,
   onSave,
   onOverwrite,
@@ -49,24 +58,69 @@ export default function SpecEditor({
   onFormat,
   onClose,
 }: SpecEditorProps) {
-  const textareaRef = useRef<HTMLTextAreaElement>(null)
+  const editorRef = useRef<ReactCodeMirrorRef>(null)
   const fileName = filePath?.split('/').pop() ?? 'spec'
   const canSave = dirty && !validationError && !saving
 
-  function handleTab(event: KeyboardEvent<HTMLTextAreaElement>) {
-    if (event.key !== 'Tab' || event.metaKey || event.ctrlKey || event.altKey) return
-    event.preventDefault()
-    const el = event.currentTarget
-    const start = el.selectionStart
-    const end = el.selectionEnd
-    onChange(`${value.slice(0, start)}  ${value.slice(end)}`)
-    requestAnimationFrame(() => {
-      el.selectionStart = el.selectionEnd = start + 2
-    })
-  }
+  const extensions = useMemo(
+    () => [format === 'yaml' ? yaml() : json()],
+    [format],
+  )
+
+  const theme = useMemo(
+    () =>
+      EditorView.theme({
+        '&': {
+          height: '100%',
+          fontSize: '12px',
+          backgroundColor: 'transparent',
+        },
+        '&.cm-focused': { outline: 'none' },
+        '.cm-scroller': {
+          fontFamily:
+            'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+          lineHeight: '1.6',
+        },
+        '.cm-gutters': {
+          backgroundColor: 'transparent',
+          borderRight: '1px solid var(--border)',
+          color: 'var(--muted-foreground)',
+        },
+        '.cm-activeLine': {
+          backgroundColor:
+            'color-mix(in oklch, var(--muted) 55%, transparent)',
+        },
+        '.cm-activeLineGutter': { backgroundColor: 'transparent' },
+      }),
+    [],
+  )
+
+  // Reveal a definition requested by "Show raw" in a schema node.
+  useEffect(() => {
+    if (!reveal) return
+    let frame = 0
+    let attempts = 0
+    const apply = () => {
+      const view = editorRef.current?.view
+      if (!view) {
+        if (attempts++ < 20) frame = requestAnimationFrame(apply)
+        return
+      }
+      view.focus()
+      view.dispatch({
+        selection: { anchor: reveal.start, head: reveal.end },
+        effects: EditorView.scrollIntoView(reveal.start, { y: 'center' }),
+      })
+    }
+    frame = requestAnimationFrame(apply)
+    return () => cancelAnimationFrame(frame)
+  }, [reveal])
 
   return (
-    <aside className="flex h-full w-[520px] min-w-[320px] max-w-[58vw] shrink-0 flex-col border-l border-border bg-card">
+    <aside
+      className="flex h-full min-w-[320px] shrink-0 flex-col bg-card"
+      style={{ width, maxWidth: 'calc(100vw - 420px)' }}
+    >
       {/* Header */}
       <div className="flex items-center gap-2 border-b border-border px-3 py-2">
         <FileCode2 size={15} className="shrink-0 text-purple-500" />
@@ -156,17 +210,25 @@ export default function SpecEditor({
       )}
 
       {/* Editor */}
-      <textarea
-        ref={textareaRef}
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        onKeyDown={handleTab}
-        spellCheck={false}
-        autoCapitalize="off"
-        autoCorrect="off"
-        className="min-h-0 flex-1 resize-none bg-background p-3 font-mono text-[12px] leading-5 text-foreground outline-none"
-        aria-label="OpenAPI spec"
-      />
+      <div className="min-h-0 flex-1 overflow-hidden bg-background">
+        <CodeMirror
+          ref={editorRef}
+          value={value}
+          height="100%"
+          extensions={extensions}
+          theme={theme}
+          basicSetup={{
+            lineNumbers: true,
+            foldGutter: false,
+            highlightActiveLine: true,
+            highlightActiveLineGutter: true,
+            autocompletion: false,
+            searchKeymap: true,
+          }}
+          onChange={onChange}
+          aria-label="OpenAPI spec"
+        />
+      </div>
 
       {/* Status bar */}
       <div className="border-t border-border px-3 py-1.5">

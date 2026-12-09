@@ -7,8 +7,16 @@ export interface SchemaProperty {
   enum?: string[]
   format?: string
   nullable?: boolean
+  /** JSON Schema `const`, stringified for display */
+  constValue?: string
+  /** Pretty-printed object/array `example` (2-space JSON) */
+  exampleJson?: string
   /** If this property is itself a $ref, store the target name */
   refTarget?: string
+  /** If this property is an array whose items are a $ref */
+  arrayItemRef?: string
+  /** Primitive item type for arrays (array<string> etc.) */
+  arrayItemType?: string
   /** For inline object types, their nested properties */
   nestedProperties?: SchemaProperty[]
 }
@@ -18,6 +26,10 @@ export interface ParsedSchema {
   name: string
   type: string
   description?: string
+  /** Enum values when the schema itself is an enum */
+  enum?: string[]
+  /** Pretty-printed object/array `example` (2-space JSON) */
+  exampleJson?: string
   properties: SchemaProperty[]
   /** Names of other schemas this one directly references via $ref */
   refs: string[]
@@ -87,6 +99,36 @@ function parseRawProperties(
     const prop = propRaw as Record<string, unknown>
     const propRef = extractRef(prop)
     const propType = resolveType(prop)
+    const rawConst = prop.const
+    const constValue =
+      rawConst === undefined
+        ? undefined
+        : typeof rawConst === 'string'
+          ? (rawConst === '' ? '""' : rawConst)
+          : JSON.stringify(rawConst)
+
+    let exampleJson: string | undefined
+    if (prop.example !== null && typeof prop.example === 'object') {
+      try {
+        exampleJson = JSON.stringify(prop.example, null, 2)
+      } catch {
+        exampleJson = undefined
+      }
+    }
+
+    let arrayItemRef: string | undefined
+    let arrayItemType: string | undefined
+    const items = prop.items
+    if (
+      prop.type === 'array' &&
+      items &&
+      typeof items === 'object' &&
+      !Array.isArray(items)
+    ) {
+      const item = items as Record<string, unknown>
+      if (typeof item.$ref === 'string') arrayItemRef = shortRefName(item.$ref)
+      else if (typeof item.type === 'string') arrayItemType = item.type
+    }
 
     // Inline object with its own properties → parse nested
     let nestedProperties: SchemaProperty[] | undefined
@@ -113,7 +155,11 @@ function parseRawProperties(
       enum: Array.isArray(prop.enum) ? (prop.enum as string[]) : undefined,
       format: typeof prop.format === 'string' ? (prop.format as string) : undefined,
       nullable: prop.nullable === true,
+      constValue,
+      exampleJson,
       refTarget: propRef ?? undefined,
+      arrayItemRef,
+      arrayItemType,
       nestedProperties: nestedProperties && nestedProperties.length > 0
         ? nestedProperties
         : undefined,
@@ -140,6 +186,15 @@ export function parseOpenApi(doc: Record<string, unknown>): ParsedOpenApi {
     const required = Array.isArray(schema.required)
       ? (schema.required as string[])
       : []
+
+    let exampleJson: string | undefined
+    if (schema.example !== null && typeof schema.example === 'object') {
+      try {
+        exampleJson = JSON.stringify(schema.example, null, 2)
+      } catch {
+        exampleJson = undefined
+      }
+    }
 
     let properties: SchemaProperty[] = []
 
@@ -173,6 +228,10 @@ export function parseOpenApi(doc: Record<string, unknown>): ParsedOpenApi {
       name,
       type,
       description,
+      enum: Array.isArray(schema.enum)
+        ? schema.enum.map((value) => String(value))
+        : undefined,
+      exampleJson,
       properties,
       refs,
       inboundRefs: [],

@@ -137,7 +137,13 @@ function EditableParamRow({ path, param }: { path: ParsedPath; param: PathParam 
 
 function PathNode({ data, selected }: NodeProps) {
   const { path } = data as unknown as PathNodeData
-  const { enabled: editing, editDoc, schemaNames } = useSpecEditing()
+  const {
+    enabled: editing,
+    editDoc,
+    schemaNames,
+    canRevealSource,
+    revealOperationInSource,
+  } = useSpecEditing()
   const [collapsed, setCollapsed] = useState(false)
   const methodColor = METHOD_COLORS[path.method] ?? 'bg-slate-500/10 text-slate-600'
 
@@ -522,6 +528,23 @@ function PathNode({ data, selected }: NodeProps) {
             ))}
           </div>
         )
+      )}
+
+      {/* Jump to the operation in the source editor */}
+      {canRevealSource && (
+        <div className="border-t border-border px-3 py-1.5">
+          <button
+            type="button"
+            className="nodrag nopan text-[10px] text-muted-foreground transition-colors hover:text-foreground"
+            title="Open the source editor at this operation"
+            onClick={(event) => {
+              event.stopPropagation()
+              revealOperationInSource(path.path, path.method)
+            }}
+          >
+            Go to definition
+          </button>
+        </div>
       )}
     </div>
   )
