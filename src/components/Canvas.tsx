@@ -13,6 +13,10 @@ import '@xyflow/react/dist/style.css'
 
 import SchemaNode from '@/components/SchemaNode'
 import PathNode from '@/components/PathNode'
+import {
+  SpecEditingProvider,
+  type EditDocFn,
+} from '@/components/spec-editing'
 import { buildLayout } from '@/lib/layout-engine'
 import type { ParsedOpenApi } from '@/lib/openapi-parser'
 
@@ -21,21 +25,40 @@ const nodeTypes = {
   pathNode: PathNode,
 }
 
+const noopEditDoc: EditDocFn = () => {}
+
 interface CanvasProps {
   spec: ParsedOpenApi | null
   hiddenNodes: Set<string>
   onToggleHidden: (id: string) => void
+  editable?: boolean
+  editDoc?: EditDocFn
 }
 
-export default function Canvas({ spec, hiddenNodes, onToggleHidden }: CanvasProps) {
+export default function Canvas({
+  spec,
+  hiddenNodes,
+  onToggleHidden,
+  editable = false,
+  editDoc = noopEditDoc,
+}: CanvasProps) {
   const reactFlowInstance = useReactFlow()
   const nodesRef = useRef<Node[]>([])
   const pendingFitRef = useRef<string[] | null>(null)
 
+  const editingValue = useMemo(
+    () => ({
+      enabled: editable,
+      editDoc,
+      schemaNames: spec ? spec.schemas.map((schema) => schema.name) : [],
+    }),
+    [editable, editDoc, spec],
+  )
+
   const initialLayout = useMemo(() => {
     if (!spec) return { nodes: [], edges: [] }
-    return buildLayout(spec, hiddenNodes)
-  }, [spec, hiddenNodes])
+    return buildLayout(spec, hiddenNodes, { editable })
+  }, [spec, hiddenNodes, editable])
 
   const [nodes, setNodes, onNodesChange] = useNodesState(initialLayout.nodes as Node[])
   const [edges, setEdges, onEdgesChange] = useEdgesState(initialLayout.edges)
@@ -79,10 +102,10 @@ export default function Canvas({ spec, hiddenNodes, onToggleHidden }: CanvasProp
       setEdges([])
       return
     }
-    const layout = buildLayout(spec, hiddenNodes)
+    const layout = buildLayout(spec, hiddenNodes, { editable })
     setNodes(layout.nodes as Node[])
     setEdges(layout.edges)
-  }, [spec, hiddenNodes, setNodes, setEdges])
+  }, [spec, hiddenNodes, editable, setNodes, setEdges])
 
   // Listen for focus-schema event (single node — also unhides if hidden)
   useEffect(() => {
@@ -176,7 +199,7 @@ export default function Canvas({ spec, hiddenNodes, onToggleHidden }: CanvasProp
 
   if (!spec) {
     return (
-      <div className="flex-1 flex items-center justify-center bg-muted/30">
+      <div className="h-full w-full flex items-center justify-center bg-muted/30">
         <div className="text-center text-muted-foreground">
           <div className="text-4xl mb-3">📄</div>
           <p className="text-lg font-medium">No schema loaded</p>
@@ -189,8 +212,9 @@ export default function Canvas({ spec, hiddenNodes, onToggleHidden }: CanvasProp
   }
 
   return (
-    <div className="flex-1 h-full">
-      <ReactFlow
+    <div className="h-full w-full">
+      <SpecEditingProvider value={editingValue}>
+        <ReactFlow
         nodes={nodes}
         edges={edges}
         onNodesChange={onNodesChange}
@@ -203,7 +227,6 @@ export default function Canvas({ spec, hiddenNodes, onToggleHidden }: CanvasProp
         maxZoom={2}
         defaultEdgeOptions={{
           type: 'smoothstep',
-          animated: true,
           style: { stroke: '#a855f7', strokeWidth: 2 },
         }}
       >
@@ -216,6 +239,7 @@ export default function Canvas({ spec, hiddenNodes, onToggleHidden }: CanvasProp
           style={{ backgroundColor: 'hsl(var(--card))', border: '1px solid hsl(var(--border))' }}
         />
       </ReactFlow>
+      </SpecEditingProvider>
     </div>
   )
 }

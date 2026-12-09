@@ -34,6 +34,12 @@ export interface PathParam {
   required: boolean
   schema: { type: string; refTarget?: string }
   description?: string
+  /** Whether it is declared on the path item or on the operation */
+  scope: 'path' | 'operation'
+  /** Index inside the corresponding parameters array */
+  index: number
+  /** Set when the parameter is declared as a $ref to components.parameters */
+  componentRef?: string
 }
 
 /** Parsed API endpoint */
@@ -46,8 +52,17 @@ export interface ParsedPath {
   tags?: string[]
   /** $ref target from requestBody */
   requestBodyRef?: string
-  /** Response status → schema ref */
-  responseRefs: { status: string; ref?: string; type: string }[]
+  /** Response status → resolved schema ref */
+  responseRefs: {
+    status: string
+    ref?: string
+    type: string
+    description?: string
+    /** Set when the response is a $ref to components.responses */
+    responseRef?: string
+  }[]
+  /** Effective parameters (path-level first, then operation-level) */
+  params: PathParam[]
   /** All schema names this path references */
   refs: string[]
 }
@@ -179,9 +194,9 @@ export function parseOpenApi(doc: Record<string, unknown>): ParsedOpenApi {
         ? operation.operationId
         : `${method}-${pathUrl.replace(/\//g, '-')}`
 
-      const requestBodyRef = extractRequestBodyRef(operation)
-      const responseRefs = extractResponseRefs(operation)
-      const params = extractParams(operation, item)
+      const requestBodyRef = extractRequestBodyRef(doc, operation)
+      const responseRefs = extractResponseRefs(doc, operation)
+      const params = extractParams(doc, operation, item)
 
       const refs: string[] = []
       if (requestBodyRef) refs.push(requestBodyRef)
@@ -202,6 +217,7 @@ export function parseOpenApi(doc: Record<string, unknown>): ParsedOpenApi {
         tags: Array.isArray(operation.tags) ? operation.tags as string[] : undefined,
         requestBodyRef,
         responseRefs,
+        params,
         refs: [...new Set(refs)],
       })
     }
@@ -231,9 +247,51 @@ export function parseOpenApi(doc: Record<string, unknown>): ParsedOpenApi {
   }
 }
 
-function extractRequestBodyRef(op: Record<string, unknown>): string | undefined {
-  const rb = op.requestBody as Record<string, unknown> | undefined
-  if (!rb?.content) return undefined
+/** Resolve a local JSON pointer ("#/components/...") against the document. */
+function resolveLocalRef(
+  doc: Record<string, unknown>,
+  ref: string,
+): Record<string, unknown> | undefined {
+  if (!ref.startsWith('#/')) return undefined
+  let current: unknown = doc
+  for (const rawPart of ref.slice(2).split('/')) {
+    const part = rawPart.replace(/~1/g, '/').replace(/~0/g, '~')
+    if (!current || typeof current !== 'object' || Array.isArray(current)) {
+      return undefined
+    }
+    current = (current as Record<string, unknown>)[part]
+  }
+  return current && typeof current === 'object' && !Array.isArray(current)
+    ? (current as Record<string, unknown>)
+    : undefined
+}
+
+/** Follow component $refs (responses, requestBodies, parameters) up to 5 hops. */
+function deref(
+  doc: Record<string, unknown>,
+  raw: Record<string, unknown>,
+): { object: Record<string, unknown>; componentRef?: string } {
+  let object = raw
+  let componentRef: string | undefined
+  for (let i = 0; i < 5; i++) {
+    const ref = object.$ref
+    if (typeof ref !== 'string' || !ref.startsWith('#/components/')) break
+    if (!componentRef) componentRef = shortRefName(ref)
+    const next = resolveLocalRef(doc, ref)
+    if (!next) break
+    object = next
+  }
+  return { object, componentRef }
+}
+
+function extractRequestBodyRef(
+  doc: Record<string, unknown>,
+  op: Record<string, unknown>,
+): string | undefined {
+  const raw = op.requestBody as Record<string, unknown> | undefined
+  if (!raw) return undefined
+  const { object: rb } = deref(doc, raw)
+  if (!rb.content) return undefined
   const content = rb.content as Record<string, unknown>
   const jsonMedia = content['application/json'] as Record<string, unknown> | undefined
     ?? Object.values(content)[0] as Record<string, unknown> | undefined
@@ -243,47 +301,92 @@ function extractRequestBodyRef(op: Record<string, unknown>): string | undefined 
   return undefined
 }
 
-function extractResponseRefs(op: Record<string, unknown>): { status: string; ref?: string; type: string }[] {
+function extractResponseRefs(
+  doc: Record<string, unknown>,
+  op: Record<string, unknown>,
+): {
+  status: string
+  ref?: string
+  type: string
+  description?: string
+  responseRef?: string
+}[] {
   const responses = op.responses as Record<string, unknown> | undefined
   if (!responses) return []
-  const result: { status: string; ref?: string; type: string }[] = []
+  const result: {
+    status: string
+    ref?: string
+    type: string
+    description?: string
+    responseRef?: string
+  }[] = []
   for (const [status, respObj] of Object.entries(responses)) {
-    const resp = respObj as Record<string, unknown>
+    const raw = respObj as Record<string, unknown>
+    // Responses are commonly declared as $ref to components.responses.
+    const { object: resp, componentRef } = deref(doc, raw)
+    const description =
+      typeof resp.description === 'string' ? resp.description : undefined
     const content = resp.content as Record<string, unknown> | undefined
     if (!content) {
-      result.push({ status, type: 'void' })
+      result.push({ status, type: 'void', description, responseRef: componentRef })
       continue
     }
     const jsonMedia = content['application/json'] as Record<string, unknown> | undefined
       ?? Object.values(content)[0] as Record<string, unknown> | undefined
     if (!jsonMedia?.schema) {
-      result.push({ status, type: 'void' })
+      result.push({ status, type: 'void', description, responseRef: componentRef })
       continue
     }
     const schema = jsonMedia.schema as Record<string, unknown>
     if (schema.$ref && typeof schema.$ref === 'string') {
-      result.push({ status, ref: shortRefName(schema.$ref), type: 'ref' })
+      result.push({
+        status,
+        ref: shortRefName(schema.$ref),
+        type: 'ref',
+        description,
+        responseRef: componentRef,
+      })
     } else if (schema.type === 'array' && schema.items) {
       const items = schema.items as Record<string, unknown>
       if (items.$ref && typeof items.$ref === 'string') {
-        result.push({ status, ref: shortRefName(items.$ref), type: 'array' })
+        result.push({
+          status,
+          ref: shortRefName(items.$ref),
+          type: 'array',
+          description,
+          responseRef: componentRef,
+        })
       } else {
-        result.push({ status, type: `array<${items.type ?? 'unknown'}>` })
+        result.push({
+          status,
+          type: `array<${items.type ?? 'unknown'}>`,
+          description,
+          responseRef: componentRef,
+        })
       }
     } else {
-      result.push({ status, type: (schema.type as string) ?? 'object' })
+      result.push({
+        status,
+        type: (schema.type as string) ?? 'object',
+        description,
+        responseRef: componentRef,
+      })
     }
   }
   return result
 }
 
-function extractParams(op: Record<string, unknown>, pathItem: Record<string, unknown>): PathParam[] {
+function extractParams(
+  doc: Record<string, unknown>,
+  op: Record<string, unknown>,
+  pathItem: Record<string, unknown>,
+): PathParam[] {
   const params: PathParam[] = []
   const opParams = Array.isArray(op.parameters) ? op.parameters as Record<string, unknown>[] : []
   const pathParams = Array.isArray(pathItem.parameters) ? pathItem.parameters as Record<string, unknown>[] : []
-  const allParams = [...pathParams, ...opParams]
 
-  for (const p of allParams) {
+  function addParam(raw: Record<string, unknown>, scope: 'path' | 'operation', index: number) {
+    const { object: p, componentRef } = deref(doc, raw)
     const pschema = p.schema as Record<string, unknown> | undefined
     params.push({
       name: String(p.name ?? ''),
@@ -294,8 +397,14 @@ function extractParams(op: Record<string, unknown>, pathItem: Record<string, unk
         refTarget: pschema?.$ref ? shortRefName(String(pschema.$ref)) : undefined,
       },
       description: typeof p.description === 'string' ? p.description as string : undefined,
+      scope,
+      index,
+      componentRef,
     })
   }
+
+  pathParams.forEach((p, index) => addParam(p, 'path', index))
+  opParams.forEach((p, index) => addParam(p, 'operation', index))
   return params
 }
 

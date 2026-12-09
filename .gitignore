@@ -12,6 +12,9 @@ dist
 dist-ssr
 *.local
 
+# Server runtime deps (installed inside the Docker image)
+server/package-lock.json
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json

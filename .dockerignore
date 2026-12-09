@@ -1,0 +1,16 @@
+node_modules
+**/node_modules
+dist
+server-dist
+.git
+.github
+.gitignore
+*.log
+.DS_Store
+.idea
+.vscode
+openapicanvas.iml
+README.md
+docker-compose.yml
+Dockerfile
+.dockerignore

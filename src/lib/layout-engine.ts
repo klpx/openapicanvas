@@ -1,22 +1,48 @@
 import dagre from 'dagre'
 import type { Node, Edge } from '@xyflow/react'
-import type { ParsedOpenApi, ParsedSchema } from './openapi-parser'
+import type { ParsedOpenApi, ParsedPath, ParsedSchema } from './openapi-parser'
 
 export interface LayoutResult {
   nodes: Node[]
   edges: Edge[]
 }
 
+export interface LayoutOptions {
+  /** Reserve extra space for inline editing controls. */
+  editable?: boolean
+}
+
 const SCHEMA_WIDTH = 320
+const SCHEMA_WIDTH_EDIT = 400
 const SCHEMA_HEADER_HEIGHT = 60
 const SCHEMA_PROP_HEIGHT = 28
+const SCHEMA_PROP_HEIGHT_EDIT = 60
 const SCHEMA_FOOTER_HEIGHT = 36
 const SCHEMA_DESC_HEIGHT = 24
+const SCHEMA_DESC_HEIGHT_EDIT = 56
 const PATH_WIDTH = 280
+const PATH_WIDTH_EDIT = 380
 const PATH_HEIGHT = 110
 const PATH_RESP_ITEM = 24
+const PATH_RESP_ITEM_EDIT = 30
+const PATH_CHAR_WIDTH = 6.6
+const PATH_LINE_HEIGHT = 15
 
-function estimateSchemaHeight(schema: ParsedSchema): number {
+function estimatePathLines(pathUrl: string, width: number): number {
+  // Header: horizontal padding, method badge, hide button and gaps.
+  const available = Math.max(80, width - 24 - 48 - 18 - 16)
+  const charsPerLine = Math.max(8, Math.floor(available / PATH_CHAR_WIDTH))
+  return Math.max(1, Math.ceil(pathUrl.length / charsPerLine))
+}
+
+function estimateSchemaHeight(schema: ParsedSchema, editable: boolean): number {
+  if (editable) {
+    let h = 70 + SCHEMA_DESC_HEIGHT_EDIT + 26 + 30
+    h += schema.properties.length * SCHEMA_PROP_HEIGHT_EDIT
+    if (schema.refs.length > 0 && schema.properties.length === 0) h += 50
+    return h
+  }
+
   let h = SCHEMA_HEADER_HEIGHT + SCHEMA_FOOTER_HEIGHT
   if (schema.description) h += SCHEMA_DESC_HEIGHT
   if (schema.properties.length > 0) {
@@ -28,8 +54,18 @@ function estimateSchemaHeight(schema: ParsedSchema): number {
   return Math.max(h, 60)
 }
 
-function estimatePathHeight(responseCount: number): number {
-  return Math.max(PATH_HEIGHT, 80 + responseCount * PATH_RESP_ITEM)
+function estimatePathHeight(path: ParsedPath, editable: boolean): number {
+  if (editable) {
+    let h = 78 + 34 + 34 + 32 // header, summary, body, tags
+    h += 28 + path.params.length * 26 + 26 // parameters section + add button
+    h += 28 + path.responseRefs.length * PATH_RESP_ITEM_EDIT + 26 // responses
+    return Math.max(h, 150)
+  }
+  const wrappedLines = estimatePathLines(path.path, PATH_WIDTH)
+  return (
+    Math.max(PATH_HEIGHT, 80 + path.responseRefs.length * PATH_RESP_ITEM) +
+    (wrappedLines - 1) * PATH_LINE_HEIGHT
+  )
 }
 
 /**
@@ -38,7 +74,12 @@ function estimatePathHeight(responseCount: number): number {
  * and a single target handle (target).
  * Path -> Schema edges use source-{status} and target.
  */
-export function buildLayout(spec: ParsedOpenApi, hiddenNodes: Set<string>): LayoutResult {
+export function buildLayout(
+  spec: ParsedOpenApi,
+  hiddenNodes: Set<string>,
+  options: LayoutOptions = {},
+): LayoutResult {
+  const editable = options.editable ?? false
   const g = new dagre.graphlib.Graph()
   g.setDefaultEdgeLabel(() => ({}))
   g.setGraph({ rankdir: 'LR', nodesep: 80, ranksep: 120, marginx: 60, marginy: 60 })
@@ -52,8 +93,8 @@ export function buildLayout(spec: ParsedOpenApi, hiddenNodes: Set<string>): Layo
 
   for (const schema of spec.schemas) {
     if (hiddenNodes.has(schema.name)) continue
-    const w = SCHEMA_WIDTH
-    const h = estimateSchemaHeight(schema)
+    const w = editable ? SCHEMA_WIDTH_EDIT : SCHEMA_WIDTH
+    const h = estimateSchemaHeight(schema, editable)
     g.setNode(schema.name, { width: w, height: h })
     nodeWidthMap.set(schema.name, w)
     nodeHeightMap.set(schema.name, h)
@@ -61,8 +102,8 @@ export function buildLayout(spec: ParsedOpenApi, hiddenNodes: Set<string>): Layo
 
   for (const path of spec.paths) {
     if (hiddenNodes.has(path.id)) continue
-    const w = PATH_WIDTH
-    const h = estimatePathHeight(path.responseRefs.length)
+    const w = editable ? PATH_WIDTH_EDIT : PATH_WIDTH
+    const h = estimatePathHeight(path, editable)
     g.setNode(path.id, { width: w, height: h })
     nodeWidthMap.set(path.id, w)
     nodeHeightMap.set(path.id, h)
@@ -109,27 +150,29 @@ export function buildLayout(spec: ParsedOpenApi, hiddenNodes: Set<string>): Layo
 
     if (isSchema) {
       const schema = schemaMap.get(nodeId)!
+      const width = nodeWidthMap.get(nodeId) ?? (editable ? SCHEMA_WIDTH_EDIT : SCHEMA_WIDTH)
       nodes.push({
         id: nodeId,
         type: 'schemaNode',
         position: {
-          x: dagreNode.x - (nodeWidthMap.get(nodeId) ?? SCHEMA_WIDTH) / 2,
+          x: dagreNode.x - width / 2,
           y: dagreNode.y - (nodeHeightMap.get(nodeId) ?? 80) / 2,
         },
         data: { schema },
-        style: { width: nodeWidthMap.get(nodeId) ?? SCHEMA_WIDTH },
+        style: { width },
       })
     } else if (isPath) {
       const path = spec.paths.find((p) => p.id === nodeId)!
+      const width = nodeWidthMap.get(nodeId) ?? (editable ? PATH_WIDTH_EDIT : PATH_WIDTH)
       nodes.push({
         id: nodeId,
         type: 'pathNode',
         position: {
-          x: dagreNode.x - (nodeWidthMap.get(nodeId) ?? PATH_WIDTH) / 2,
+          x: dagreNode.x - width / 2,
           y: dagreNode.y - (nodeHeightMap.get(nodeId) ?? PATH_HEIGHT) / 2,
         },
         data: { path, schemaMap: Object.fromEntries(schemaMap) },
-        style: { width: nodeWidthMap.get(nodeId) ?? PATH_WIDTH },
+        style: { width },
       })
     }
   }
@@ -167,7 +210,6 @@ export function buildLayout(spec: ParsedOpenApi, hiddenNodes: Set<string>): Layo
         sourceHandle: `source-${prop.name}`,
         targetHandle: 'target',
         type: 'smoothstep',
-        animated: true,
         style: { stroke: '#a855f7', strokeWidth: 2 },
         markerEnd: { type: 'arrowclosed', color: '#a855f7' },
       })
@@ -190,7 +232,6 @@ export function buildLayout(spec: ParsedOpenApi, hiddenNodes: Set<string>): Layo
         sourceHandle: 'source',
         targetHandle: 'target',
         type: 'smoothstep',
-        animated: true,
         style: { stroke: '#a855f7', strokeWidth: 2 },
         markerEnd: { type: 'arrowclosed', color: '#a855f7' },
       })
@@ -209,7 +250,6 @@ export function buildLayout(spec: ParsedOpenApi, hiddenNodes: Set<string>): Layo
         sourceHandle: 'source-body',
         targetHandle: 'target',
         type: 'smoothstep',
-        animated: true,
         style: { stroke: '#22c55e', strokeWidth: 2 },
         markerEnd: { type: 'arrowclosed', color: '#22c55e' },
         label: 'body',
@@ -229,7 +269,6 @@ export function buildLayout(spec: ParsedOpenApi, hiddenNodes: Set<string>): Layo
         sourceHandle: `source-${resp.status}`,
         targetHandle: 'target',
         type: 'smoothstep',
-        animated: true,
         style: { stroke: '#3b82f6', strokeWidth: 2 },
         markerEnd: { type: 'arrowclosed', color: '#3b82f6' },
         label: resp.status,

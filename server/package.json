@@ -1,0 +1,9 @@
+{
+  "name": "openapicanvas-server",
+  "private": true,
+  "type": "module",
+  "description": "Runtime dependencies for the OpenAPI Canvas editing server",
+  "dependencies": {
+    "js-yaml": "^5.1.0"
+  }
+}

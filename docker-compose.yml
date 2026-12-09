@@ -1,0 +1,18 @@
+services:
+  openapicanvas:
+    image: ghcr.io/klpx/openapicanvas:latest
+    build: .
+    ports:
+      - "8080:8080"
+    environment:
+      # Path *inside the container*. The extension selects the preferred parser
+      # (.json / .yaml / .yml).
+      SPEC_PATH: ${SPEC_PATH:-/spec/petstore.json}
+    volumes:
+      # Mount a *directory*, not a single file: external editors often save by
+      # renaming a temp file over the original, which breaks a single-file bind
+      # mount. The default demo edits ./public/petstore.json in this repo.
+      - ${SPEC_DIR:-./public}:/spec
+      # On Linux you may need to run as your uid so the container can write:
+      #   user: "${UID:-1000}:${GID:-1000}"
+    restart: unless-stopped

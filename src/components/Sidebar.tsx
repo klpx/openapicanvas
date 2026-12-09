@@ -1,19 +1,24 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Upload, Search, Eye, EyeOff, FileJson, Route, Loader2 } from 'lucide-react'
-import { load as yamlLoad } from 'js-yaml'
+import { Upload, Search, Eye, EyeOff, FileJson, Route, Loader2, Pencil, FileCode2 } from 'lucide-react'
 import { Input } from '@/components/ui/input'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { Separator } from '@/components/ui/separator'
 import { cn } from '@/lib/utils'
-import { parseOpenApi, type ParsedOpenApi, type ParsedSchema, type ParsedPath } from '@/lib/openapi-parser'
+import type { ParsedOpenApi, ParsedSchema, ParsedPath } from '@/lib/openapi-parser'
 
 interface SidebarProps {
-  onSpecLoaded: (spec: ParsedOpenApi, url?: string) => void
+  onFileLoaded: (text: string, fileName: string) => void
   onLoadUrl: (url: string) => void
   spec: ParsedOpenApi | null
   specUrl: string | null
+  sourceKind: 'mounted' | 'url' | 'file' | null
+  sourcePath: string | null
+  editorOpen: boolean
+  onToggleEditor: () => void
+  canvasEditMode: boolean
+  onToggleCanvasEdit: () => void
   hiddenNodes: Set<string>
   onToggleHidden: (id: string) => void
   searchQuery: string
@@ -31,10 +36,16 @@ const METHOD_COLORS: Record<string, string> = {
 }
 
 export default function Sidebar({
-  onSpecLoaded,
+  onFileLoaded,
   onLoadUrl,
   spec,
   specUrl,
+  sourceKind,
+  sourcePath,
+  editorOpen,
+  onToggleEditor,
+  canvasEditMode,
+  onToggleCanvasEdit,
   hiddenNodes,
   onToggleHidden,
   searchQuery,
@@ -52,39 +63,19 @@ export default function Sidebar({
       setFileError(null)
       const reader = new FileReader()
       reader.onload = (e) => {
-        try {
-          const text = e.target?.result as string
-          let doc: Record<string, unknown>
-          try {
-            doc = JSON.parse(text)
-          } catch {
-            try {
-              doc = yamlLoad(text) as Record<string, unknown>
-            } catch {
-              setFileError('Invalid JSON/YAML file')
-              return
-            }
-          }
-
-          if (!doc.openapi && !doc.swagger) {
-            setFileError('Not a valid OpenAPI spec (missing "openapi" or "swagger" field)')
-            return
-          }
-
-          const parsed = parseOpenApi(doc)
-          if (parsed.schemas.length === 0 && parsed.paths.length === 0) {
-            setFileError('No schemas or paths found')
-            return
-          }
-
-          onSpecLoaded(parsed)
-        } catch (err) {
-          setFileError(`Failed to parse: ${err instanceof Error ? err.message : 'Unknown error'}`)
+        const text = e.target?.result
+        if (typeof text !== 'string') {
+          setFileError('Failed to read file')
+          return
         }
+        // Parsing and error reporting live in App so every load path behaves
+        // the same way.
+        onFileLoaded(text, file.name)
       }
+      reader.onerror = () => setFileError('Failed to read file')
       reader.readAsText(file)
     },
-    [onSpecLoaded],
+    [onFileLoaded],
   )
 
   const handleLoadUrl = () => {
@@ -170,6 +161,36 @@ export default function Sidebar({
             {spec.title} v{spec.version}
           </p>
         )}
+        {sourceKind === 'mounted' && (
+          <div className="mt-2 grid grid-cols-2 gap-1">
+            <Button
+              variant={canvasEditMode ? 'secondary' : 'outline'}
+              size="xs"
+              className="justify-center text-[10px]"
+              onClick={onToggleCanvasEdit}
+              title="Edit schemas and operations on the canvas (Ctrl/⌘+Shift+E)"
+            >
+              <Pencil size={11} />
+              Canvas
+            </Button>
+            <Button
+              variant={editorOpen ? 'secondary' : 'outline'}
+              size="xs"
+              className="justify-center text-[10px]"
+              onClick={onToggleEditor}
+              title="Edit the mounted spec as text (Ctrl/⌘+E)"
+            >
+              <FileCode2 size={11} />
+              Source
+            </Button>
+          </div>
+        )}
+        {canvasEditMode && (
+          <p className="mt-1.5 text-[9px] leading-snug text-muted-foreground">
+            Click names, types, parameters and response fields on the canvas.
+            Save with the bar above the canvas or Ctrl/⌘+S.
+          </p>
+        )}
       </div>
 
       {/* Load: URL input + file upload */}
@@ -220,7 +241,12 @@ export default function Sidebar({
         {spec && (
           <p className="text-[10px] text-muted-foreground">
             {spec.schemas.length} schemas, {spec.paths.length} paths
-            {specUrl && <span className="block truncate">{specUrl}</span>}
+            {sourcePath && (
+              <span className="block truncate" title={sourcePath}>
+                {sourceKind === 'mounted' ? '● ' : ''}
+                {sourcePath}
+              </span>
+            )}
           </p>
         )}
       </div>
