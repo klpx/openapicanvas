@@ -382,10 +382,16 @@ function SchemaNode({ data, selected }: NodeProps) {
                                 ? 'hover:bg-muted/50 cursor-pointer'
                                 : 'hover:bg-muted/50',
                           )}
-                          onClick={() => {
-                            if (prop.refTarget) focusRef(prop.refTarget)
-                            else if (prop.arrayItemRef) focusRef(prop.arrayItemRef)
-                            else if (hasNested) toggleInline(prop.name)
+                          onClick={(event) => {
+                            if (prop.refTarget) {
+                              event.stopPropagation()
+                              focusRef(prop.refTarget)
+                            } else if (prop.arrayItemRef) {
+                              event.stopPropagation()
+                              focusRef(prop.arrayItemRef)
+                            } else if (hasNested) {
+                              toggleInline(prop.name)
+                            }
                           }}
                           title={
                             prop.refTarget
@@ -518,9 +524,14 @@ function SchemaNode({ data, selected }: NodeProps) {
                                     ? 'hover:bg-purple-500/10 cursor-pointer'
                                     : 'hover:bg-muted/50',
                                 )}
-                                onClick={() => {
-                                  if (np.refTarget) focusRef(np.refTarget)
-                                  else if (np.arrayItemRef) focusRef(np.arrayItemRef)
+                                onClick={(event) => {
+                                  if (np.refTarget) {
+                                    event.stopPropagation()
+                                    focusRef(np.refTarget)
+                                  } else if (np.arrayItemRef) {
+                                    event.stopPropagation()
+                                    focusRef(np.arrayItemRef)
+                                  }
                                 }}
                                 title={
                                   np.refTarget

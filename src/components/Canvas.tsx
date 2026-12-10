@@ -8,6 +8,7 @@ import {
   useEdgesState,
   useReactFlow,
   type Node,
+  type Viewport,
 } from '@xyflow/react'
 import '@xyflow/react/dist/style.css'
 
@@ -19,6 +20,7 @@ import {
 } from '@/components/spec-editing'
 import { buildLayout } from '@/lib/layout-engine'
 import type { ParsedOpenApi } from '@/lib/openapi-parser'
+import type { CanvasPoint } from '@/lib/canvas-layout'
 
 const nodeTypes = {
   schemaNode: SchemaNode,
@@ -36,6 +38,12 @@ interface CanvasProps {
   canRevealSource?: boolean
   onRevealInSource?: (schemaName: string) => void
   onRevealOperationInSource?: (pathUrl: string, method: string) => void
+  /** Saved node positions from the layout sidecar. */
+  positions?: Record<string, CanvasPoint>
+  /** Viewport to restore once (from the layout sidecar). */
+  restoreViewport?: Viewport | null
+  onNodePositionChange?: (layoutKey: string, position: CanvasPoint) => void
+  onViewportChange?: (viewport: Viewport) => void
 }
 
 export default function Canvas({
@@ -47,10 +55,16 @@ export default function Canvas({
   canRevealSource = false,
   onRevealInSource,
   onRevealOperationInSource,
+  positions,
+  restoreViewport,
+  onNodePositionChange,
+  onViewportChange,
 }: CanvasProps) {
   const reactFlowInstance = useReactFlow()
   const nodesRef = useRef<Node[]>([])
   const pendingFitRef = useRef<string[] | null>(null)
+  const appliedViewportRef = useRef<Viewport | null>(null)
+  const userMovedRef = useRef(false)
 
   const editingValue = useMemo(
     () => ({
@@ -73,8 +87,8 @@ export default function Canvas({
 
   const initialLayout = useMemo(() => {
     if (!spec) return { nodes: [], edges: [] }
-    return buildLayout(spec, hiddenNodes, { editable })
-  }, [spec, hiddenNodes, editable])
+    return buildLayout(spec, hiddenNodes, { editable, positions })
+  }, [spec, hiddenNodes, editable, positions])
 
   const [nodes, setNodes, onNodesChange] = useNodesState(initialLayout.nodes as Node[])
   const [edges, setEdges, onEdgesChange] = useEdgesState(initialLayout.edges)
@@ -118,10 +132,21 @@ export default function Canvas({
       setEdges([])
       return
     }
-    const layout = buildLayout(spec, hiddenNodes, { editable })
+    const layout = buildLayout(spec, hiddenNodes, { editable, positions })
     setNodes(layout.nodes as Node[])
     setEdges(layout.edges)
-  }, [spec, hiddenNodes, editable, setNodes, setEdges])
+  }, [spec, hiddenNodes, editable, positions, setNodes, setEdges])
+
+  // Restore the saved viewport once per layout load.
+  useEffect(() => {
+    if (!restoreViewport) return
+    if (appliedViewportRef.current === restoreViewport) return
+    const timer = window.setTimeout(() => {
+      void reactFlowInstance.setViewport(restoreViewport)
+      appliedViewportRef.current = restoreViewport
+    }, 50)
+    return () => window.clearTimeout(timer)
+  }, [restoreViewport, reactFlowInstance])
 
   // Listen for focus-schema event (single node — also unhides if hidden)
   useEffect(() => {
@@ -236,9 +261,28 @@ export default function Canvas({
         onNodesChange={onNodesChange}
         onEdgesChange={onEdgesChange}
         onNodeClick={onNodeClick}
+        onNodeDragStop={(_event, node) => {
+          const layoutKey = node.data.layoutKey
+          if (typeof layoutKey === 'string') {
+            onNodePositionChange?.(layoutKey, node.position)
+          }
+        }}
+        onMoveStart={(event) => {
+          userMovedRef.current = Boolean(event)
+        }}
+        onMoveEnd={(_event, viewport) => {
+          if (!userMovedRef.current) return
+          userMovedRef.current = false
+          onViewportChange?.(viewport)
+        }}
         nodeTypes={nodeTypes}
-        fitView
+        fitView={!restoreViewport}
         fitViewOptions={{ padding: 0.3 }}
+        onInit={(instance) => {
+          if (restoreViewport) {
+            void instance.setViewport(restoreViewport)
+          }
+        }}
         minZoom={0.1}
         maxZoom={2}
         defaultEdgeOptions={{

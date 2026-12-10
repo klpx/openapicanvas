@@ -6,7 +6,7 @@ import {
   useRef,
   type PointerEvent as ReactPointerEvent,
 } from 'react'
-import { ReactFlowProvider } from '@xyflow/react'
+import { ReactFlowProvider, type Viewport } from '@xyflow/react'
 import { Plus, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { TooltipProvider } from '@/components/ui/tooltip'
@@ -15,6 +15,11 @@ import Canvas from '@/components/Canvas'
 import SpecEditor from '@/components/SpecEditor'
 import { parseOpenApi, type ParsedOpenApi } from '@/lib/openapi-parser'
 import { addSchema as addSchemaToDoc } from '@/lib/openapi-editor'
+import {
+  emptyLayout,
+  parseCanvasLayout,
+  type CanvasLayout,
+} from '@/lib/canvas-layout'
 import {
   parseSpecText,
   assertOpenApiDoc,
@@ -142,9 +147,27 @@ export default function App() {
     }
     return 520
   })
+  const [layout, setLayout] = useState<CanvasLayout | null>(null)
+  const [restoreViewport, setRestoreViewport] = useState<Viewport | null>(null)
+  const [layoutError, setLayoutError] = useState<string | null>(null)
 
   const initialLoadDone = useRef(false)
   const revealNonce = useRef(0)
+  const layoutRef = useRef<CanvasLayout | null>(null)
+  const layoutSaveTimer = useRef<number | null>(null)
+
+  useEffect(() => {
+    layoutRef.current = layout
+  }, [layout])
+
+  useEffect(
+    () => () => {
+      if (layoutSaveTimer.current !== null) {
+        window.clearTimeout(layoutSaveTimer.current)
+      }
+    },
+    [],
+  )
 
   useEffect(() => {
     try {
@@ -247,6 +270,10 @@ export default function App() {
         if (meta.source !== 'mounted') {
           setEditorOpen(false)
           setCanvasEditMode(false)
+          setLayout(null)
+          layoutRef.current = null
+          setRestoreViewport(null)
+          setLayoutError(null)
         }
         return parsed
       } catch (err) {
@@ -284,13 +311,36 @@ export default function App() {
       setLoading(true)
       setError(null)
       try {
-        const res = await fetch('/api/spec', {
-          headers: { Accept: 'application/json' },
-        })
-        const data = (await res.json().catch(() => null)) as MountedSpecResponse | null
-        if (!res.ok || !data) {
-          throw new Error(data?.error ?? `HTTP ${res.status}: ${res.statusText}`)
+        const [specRes, layoutRes] = await Promise.all([
+          fetch('/api/spec', { headers: { Accept: 'application/json' } }),
+          fetch('/api/layout', { headers: { Accept: 'application/json' } }).catch(
+            () => null,
+          ),
+        ])
+        const data = (await specRes.json().catch(() => null)) as
+          | MountedSpecResponse
+          | null
+        if (!specRes.ok || !data) {
+          throw new Error(data?.error ?? `HTTP ${specRes.status}: ${specRes.statusText}`)
         }
+
+        let parsedLayout: CanvasLayout | null = null
+        setLayoutError(null)
+        if (layoutRes && layoutRes.ok) {
+          const layoutData = (await layoutRes.json().catch(() => null)) as
+            | { exists?: boolean; content?: string }
+            | null
+          if (layoutData?.exists && typeof layoutData.content === 'string') {
+            parsedLayout = parseCanvasLayout(layoutData.content)
+            if (!parsedLayout) {
+              setLayoutError('Could not parse the canvas layout sidecar')
+            }
+          }
+        }
+        layoutRef.current = parsedLayout
+        setLayout(parsedLayout)
+        setRestoreViewport(parsedLayout?.viewport ?? null)
+
         applySpecText(
           data.content,
           { source: 'mounted', path: data.path, mtimeMs: data.mtimeMs },
@@ -697,6 +747,109 @@ export default function App() {
     [editorWidth],
   )
 
+  const persistLayout = useCallback(
+    async (next: CanvasLayout) => {
+      if (!mounted) return
+      try {
+        const res = await fetch('/api/layout', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ layout: next }),
+        })
+        if (!res.ok) {
+          const data = (await res.json().catch(() => null)) as
+            | { error?: string }
+            | null
+          throw new Error(data?.error ?? `HTTP ${res.status}: ${res.statusText}`)
+        }
+        setLayoutError(null)
+      } catch (err) {
+        setLayoutError(`Failed to save canvas layout: ${errorMessage(err)}`)
+      }
+    },
+    [mounted],
+  )
+
+  const scheduleLayoutSave = useCallback(
+    (next: CanvasLayout) => {
+      layoutRef.current = next
+      setLayout(next)
+      if (!mounted) return
+      if (layoutSaveTimer.current !== null) {
+        window.clearTimeout(layoutSaveTimer.current)
+      }
+      layoutSaveTimer.current = window.setTimeout(() => {
+        layoutSaveTimer.current = null
+        const current = layoutRef.current
+        if (current) void persistLayout(current)
+      }, 400)
+    },
+    [mounted, persistLayout],
+  )
+
+  const handleNodePositionChange = useCallback(
+    (layoutKey: string, position: { x: number; y: number }) => {
+      if (!mounted) return
+      const current = layoutRef.current ?? emptyLayout()
+      scheduleLayoutSave({
+        version: 1,
+        positions: {
+          ...current.positions,
+          [layoutKey]: { x: Math.round(position.x), y: Math.round(position.y) },
+        },
+        viewport: current.viewport,
+      })
+    },
+    [mounted, scheduleLayoutSave],
+  )
+
+  const handleViewportChange = useCallback(
+    (viewport: Viewport) => {
+      if (!mounted) return
+      const current = layoutRef.current ?? emptyLayout()
+      scheduleLayoutSave({
+        version: 1,
+        positions: current.positions,
+        viewport: {
+          x: Math.round(viewport.x * 100) / 100,
+          y: Math.round(viewport.y * 100) / 100,
+          zoom: Math.round(viewport.zoom * 1000) / 1000,
+        },
+      })
+    },
+    [mounted, scheduleLayoutSave],
+  )
+
+  const hasSavedLayout =
+    mounted &&
+    (Object.keys(layout?.positions ?? {}).length > 0 || !!layout?.viewport)
+
+  const resetLayout = useCallback(() => {
+    if (!mounted) return
+    if (!window.confirm('Reset the saved canvas layout?')) return
+    const next = emptyLayout()
+    layoutRef.current = next
+    setLayout(next)
+    setRestoreViewport(null)
+    if (layoutSaveTimer.current !== null) {
+      window.clearTimeout(layoutSaveTimer.current)
+      layoutSaveTimer.current = null
+    }
+    void persistLayout(next)
+
+    const ids = spec
+      ? [
+          ...spec.schemas.map((schema) => schema.name),
+          ...spec.paths.map((path) => path.id),
+        ]
+      : []
+    window.setTimeout(() => {
+      window.dispatchEvent(
+        new CustomEvent('fit-to-nodes', { detail: { nodeIds: ids } }),
+      )
+    }, 120)
+  }, [mounted, persistLayout, spec])
+
   const toggleEditor = useCallback(() => {
     if (!mounted) return
     if (editorOpen) closeEditor()
@@ -804,13 +957,34 @@ export default function App() {
               canRevealSource={mounted}
               onRevealInSource={revealSchemaInSource}
               onRevealOperationInSource={revealOperationInSource}
+              positions={layout?.positions}
+              restoreViewport={restoreViewport}
+              onNodePositionChange={handleNodePositionChange}
+              onViewportChange={handleViewportChange}
             />
-            {mounted && canvasEditMode && (
+            {mounted && (canvasEditMode || hasSavedLayout) && (
               <div className="nodrag nopan absolute left-3 top-3 z-10 flex items-center gap-2 rounded-lg border border-border bg-card/95 px-2 py-1.5 shadow-md backdrop-blur">
-                <Button size="xs" variant="outline" onClick={handleAddSchema}>
-                  <Plus size={12} />
-                  Add schema
-                </Button>
+                {canvasEditMode && (
+                  <Button size="xs" variant="outline" onClick={handleAddSchema}>
+                    <Plus size={12} />
+                    Add schema
+                  </Button>
+                )}
+                {hasSavedLayout && (
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    onClick={resetLayout}
+                    title="Clear saved positions and viewport"
+                  >
+                    Auto layout
+                  </Button>
+                )}
+              </div>
+            )}
+            {layoutError && (
+              <div className="absolute right-3 top-3 z-10 max-w-[320px] rounded-md border border-destructive/30 bg-destructive/10 px-2 py-1 text-[10px] leading-snug text-destructive shadow-sm">
+                {layoutError}
               </div>
             )}
             {mounted && !editorOpen && (dirty || diskChanged || !!saveError) && (

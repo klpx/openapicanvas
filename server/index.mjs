@@ -10,6 +10,8 @@
  *   GET  /api/spec        → { path, format, content, mtimeMs }
  *   PUT  /api/spec        → body: { content, mtimeMs?, force? }
  *   GET  /api/spec/events → Server-Sent Events: "spec-changed" { mtimeMs }
+ *   GET  /api/layout      → { path, exists, content? }
+ *   PUT  /api/layout      → body: { layout }
  */
 import { createServer } from 'node:http'
 import { readFile, writeFile, stat } from 'node:fs/promises'
@@ -23,6 +25,13 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const PORT = Number(process.env.PORT ?? 8080)
 const HOST = process.env.HOST ?? '0.0.0.0'
 const SPEC_PATH = path.resolve(process.env.SPEC_PATH ?? '/spec/openapi.yaml')
+const LAYOUT_PATH = path.resolve(
+  process.env.LAYOUT_PATH ??
+    path.join(
+      path.dirname(SPEC_PATH),
+      `${path.basename(SPEC_PATH, path.extname(SPEC_PATH))}.canvas.json`,
+    ),
+)
 const DIST_DIR = path.resolve(process.env.DIST_DIR ?? path.join(__dirname, '..', 'dist'))
 const MAX_BODY_BYTES = 20 * 1024 * 1024
 const MIME_TOLERANCE_MS = 1
@@ -164,7 +173,7 @@ async function handleHealth(res) {
   } catch {
     exists = false
   }
-  sendJson(res, 200, { ok: true, specPath: SPEC_PATH, exists })
+  sendJson(res, 200, { ok: true, specPath: SPEC_PATH, layoutPath: LAYOUT_PATH, exists })
 }
 
 async function handleGetSpec(res) {
@@ -179,6 +188,33 @@ async function handleGetSpec(res) {
     }
     throw err
   }
+}
+
+async function handleGetLayout(res) {
+  try {
+    const content = await readFile(LAYOUT_PATH, 'utf8')
+    sendJson(res, 200, { path: LAYOUT_PATH, exists: true, content })
+  } catch (err) {
+    if (/** @type {NodeJS.ErrnoException} */ (err).code === 'ENOENT') {
+      sendJson(res, 200, { path: LAYOUT_PATH, exists: false })
+      return
+    }
+    throw err
+  }
+}
+
+async function handlePutLayout(req, res) {
+  const body = await readJsonBody(req)
+  const layout = body?.layout
+  if (!layout || typeof layout !== 'object' || Array.isArray(layout)) {
+    sendJson(res, 400, { error: 'Body must contain a "layout" object' })
+    return
+  }
+
+  const content = `${JSON.stringify(layout, null, 2)}\n`
+  await writeFile(LAYOUT_PATH, content, 'utf8')
+  log(`canvas layout written (${Buffer.byteLength(content)} bytes)`)
+  sendJson(res, 200, { ok: true, path: LAYOUT_PATH })
 }
 
 async function handlePutSpec(req, res) {
@@ -330,6 +366,14 @@ const server = createServer(async (req, res) => {
         await handlePutSpec(req, res)
         return
       }
+      if (url.pathname === '/api/layout' && method === 'GET') {
+        await handleGetLayout(res)
+        return
+      }
+      if (url.pathname === '/api/layout' && method === 'PUT') {
+        await handlePutLayout(req, res)
+        return
+      }
       if (url.pathname === '/api/spec/events' && method === 'GET') {
         handleSpecEvents(req, res)
         return
@@ -367,6 +411,7 @@ watchFile(SPEC_PATH, { interval: 750 }, (curr, prev) => {
 server.listen(PORT, HOST, () => {
   log(`listening on http://${HOST}:${PORT}`)
   log(`spec path: ${SPEC_PATH}`)
+  log(`layout path: ${LAYOUT_PATH}`)
   log(`static dir: ${DIST_DIR}`)
 })
 

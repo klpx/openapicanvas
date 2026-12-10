@@ -1,6 +1,11 @@
 import dagre from 'dagre'
 import type { Node, Edge } from '@xyflow/react'
 import type { ParsedOpenApi, ParsedPath, ParsedSchema } from './openapi-parser'
+import {
+  operationLayoutKey,
+  schemaLayoutKey,
+  type CanvasPoint,
+} from './canvas-layout'
 
 export interface LayoutResult {
   nodes: Node[]
@@ -10,6 +15,8 @@ export interface LayoutResult {
 export interface LayoutOptions {
   /** Reserve extra space for inline editing controls. */
   editable?: boolean
+  /** Saved positions from the layout sidecar, keyed by layoutKey. */
+  positions?: Record<string, CanvasPoint>
 }
 
 const SCHEMA_WIDTH = 320
@@ -148,6 +155,7 @@ export function buildLayout(
   options: LayoutOptions = {},
 ): LayoutResult {
   const editable = options.editable ?? false
+  const positions = options.positions ?? {}
   const g = new dagre.graphlib.Graph()
   g.setDefaultEdgeLabel(() => ({}))
   g.setGraph({ rankdir: 'LR', nodesep: 80, ranksep: 120, marginx: 60, marginy: 60 })
@@ -219,27 +227,31 @@ export function buildLayout(
     if (isSchema) {
       const schema = schemaMap.get(nodeId)!
       const width = nodeWidthMap.get(nodeId) ?? (editable ? SCHEMA_WIDTH_EDIT : SCHEMA_WIDTH)
+      const height = nodeHeightMap.get(nodeId) ?? 80
+      const layoutKey = schemaLayoutKey(schema.name)
+      const saved = positions[layoutKey]
       nodes.push({
         id: nodeId,
         type: 'schemaNode',
-        position: {
-          x: dagreNode.x - width / 2,
-          y: dagreNode.y - (nodeHeightMap.get(nodeId) ?? 80) / 2,
-        },
-        data: { schema },
+        position: saved
+          ? { x: saved.x, y: saved.y }
+          : { x: dagreNode.x - width / 2, y: dagreNode.y - height / 2 },
+        data: { schema, layoutKey },
         style: { width },
       })
     } else if (isPath) {
       const path = spec.paths.find((p) => p.id === nodeId)!
       const width = nodeWidthMap.get(nodeId) ?? (editable ? PATH_WIDTH_EDIT : PATH_WIDTH)
+      const height = nodeHeightMap.get(nodeId) ?? PATH_HEIGHT
+      const layoutKey = operationLayoutKey(path.path, path.method)
+      const saved = positions[layoutKey]
       nodes.push({
         id: nodeId,
         type: 'pathNode',
-        position: {
-          x: dagreNode.x - width / 2,
-          y: dagreNode.y - (nodeHeightMap.get(nodeId) ?? PATH_HEIGHT) / 2,
-        },
-        data: { path, schemaMap: Object.fromEntries(schemaMap) },
+        position: saved
+          ? { x: saved.x, y: saved.y }
+          : { x: dagreNode.x - width / 2, y: dagreNode.y - height / 2 },
+        data: { path, schemaMap: Object.fromEntries(schemaMap), layoutKey },
         style: { width },
       })
     }
@@ -263,14 +275,19 @@ export function buildLayout(
       if (prop.arrayItemRef) propRefs.add(prop.arrayItemRef)
     }
 
-    // Per-property edges with specific handle
+    // Per-target edges: several properties may reference the same schema;
+    // draw a single line from the first such property. Every property row
+    // still navigates on click independently.
+    const linkedTargets = new Set<string>()
     for (const prop of schema.properties) {
       const target = prop.refTarget ?? prop.arrayItemRef
       if (!target) continue
+      if (linkedTargets.has(target)) continue
+      linkedTargets.add(target)
       if (hiddenNodes.has(target)) continue
       if (!schemaMap.has(target)) continue
 
-      const edgeId = `${schema.name}-${prop.name}->${target}`
+      const edgeId = `${schema.name}->${target}`
       if (propEdgeSet.has(edgeId)) continue
       propEdgeSet.add(edgeId)
 
@@ -328,21 +345,39 @@ export function buildLayout(
       })
     }
 
+    // Responses that share a schema are drawn as a single line; the label
+    // lists every status, and each response badge still navigates on click.
+    const responseTargets = new Map<
+      string,
+      { firstStatus: string; statuses: string[] }
+    >()
     for (const resp of path.responseRefs) {
       if (!resp.ref) continue
-      if (!schemaMap.has(resp.ref)) continue
-      if (hiddenNodes.has(resp.ref)) continue
+      const existing = responseTargets.get(resp.ref)
+      if (existing) {
+        existing.statuses.push(resp.status)
+      } else {
+        responseTargets.set(resp.ref, {
+          firstStatus: resp.status,
+          statuses: [resp.status],
+        })
+      }
+    }
+
+    for (const [target, { firstStatus, statuses }] of responseTargets) {
+      if (!schemaMap.has(target)) continue
+      if (hiddenNodes.has(target)) continue
 
       edges.push({
-        id: `${path.id}-${resp.status}->${resp.ref}`,
+        id: `response:${path.id}->${target}`,
         source: path.id,
-        target: resp.ref,
-        sourceHandle: `source-${resp.status}`,
+        target,
+        sourceHandle: `source-${firstStatus}`,
         targetHandle: 'target',
         type: 'smoothstep',
         style: { stroke: '#3b82f6', strokeWidth: 2 },
         markerEnd: { type: 'arrowclosed', color: '#3b82f6' },
-        label: resp.status,
+        label: statuses.join(', '),
         labelStyle: { fontSize: 9, fill: '#3b82f6' },
       })
     }

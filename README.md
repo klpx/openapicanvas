@@ -21,6 +21,9 @@ mounted into the container that you can edit in the browser.
 - **Source editor** (server mode): edit the raw JSON/YAML in a text panel; both
   modes share the same document
 - Validate and save straight to the mounted file
+- **Canvas layout sidecar**: node positions and the viewport are saved next to
+  the spec (`openapi.canvas.json`) and restored automatically; the OpenAPI file
+  itself stays clean
 - **Live reload**: changes made to the file by an external editor (or another
   browser tab) appear in the canvas automatically
 - Optimistic conflict detection so you never silently overwrite external edits
@@ -119,11 +122,45 @@ mounts without extra flags.
 - **Format** pretty-prints the document (JSON with 2-space indent, YAML via
   js-yaml) without saving automatically.
 
+## Canvas layout sidecar
+
+In server mode the canvas persists node positions and the last viewport in a
+separate JSON file next to the spec:
+
+```json
+{
+  "version": 1,
+  "positions": {
+    "schema:Pet": { "x": 120, "y": 80 },
+    "operation:GET /pet": { "x": 520, "y": 40 }
+  },
+  "viewport": { "x": -50, "y": -30, "zoom": 0.8 }
+}
+```
+
+- Default location: same directory, same basename + `.canvas.json`
+  (`/spec/openapi.yaml` → `/spec/openapi.canvas.json`). Override with
+  `LAYOUT_PATH`.
+- Keys are `schema:<name>` and `operation:<METHOD> <path>`, so they do not
+  depend on `operationId`.
+- The file is created on the first drag/pan/zoom and saved automatically; the
+  mounted spec stays untouched. Invalid or missing files fall back to dagre.
+- Nodes without a saved position are still placed by dagre, so new
+  schemas/operations appear automatically.
+- **Auto layout** (button above the canvas when a layout exists) clears saved
+  positions and the viewport.
+- Renaming a schema or moving an operation resets that node's saved position
+  (drag it once to pin it again).
+- The mounted directory must be writable for the sidecar; mount the directory
+  rather than a single spec file. In static mode (GitHub Pages) there is no
+  sidecar and the layout is recomputed on every load.
+
 ## Environment variables
 
 | Variable   | Default             | Description                                      |
 | ---------- | ------------------- | ------------------------------------------------ |
 | `SPEC_PATH`| `/spec/openapi.yaml`| Path to the spec file inside the container       |
+| `LAYOUT_PATH` | next to `SPEC_PATH` | Canvas layout sidecar (default `<spec>.canvas.json`) |
 | `PORT`     | `8080`              | HTTP port                                        |
 | `HOST`     | `0.0.0.0`           | Bind address                                     |
 | `DIST_DIR` | `/app/dist`         | Directory with the built SPA                     |
@@ -137,6 +174,8 @@ mounts without extra flags.
 | `GET /api/spec`     | `{ path, format, content, mtimeMs }` |
 | `PUT /api/spec`     | Body `{ content, mtimeMs?, force? }`; validates and writes |
 | `GET /api/spec/events` | SSE stream; `spec-changed` events carry `{ mtimeMs }` |
+| `GET /api/layout`   | `{ path, exists, content? }` — canvas layout sidecar |
+| `PUT /api/layout`   | Body `{ layout }`; writes the sidecar as pretty JSON |
 
 There is no authentication. Run the container on a trusted network or behind
 a reverse proxy that adds auth; do not expose the write endpoint publicly.
